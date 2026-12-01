@@ -106,6 +106,23 @@ const Userdata = object.Userdata;
 /// resume started it.
 const Sleep = struct { ns: u64, deadline: u64 = 0, forever: bool = false };
 
+const sleep_key = "coroutine:sleep";
+
+/// The metatable that marks the state of a sleep. It is locked, so a
+/// program can neither read it nor give it to another value.
+fn sleepMeta(l: *Thread) Error!*Table {
+    const g = l.g;
+    if (g.ext.get(sleep_key)) |t| return @ptrCast(@alignCast(t));
+    const t = try l.newTable(0, 2);
+    try l.push(Value.obj(.table, t));
+    defer l.top -= 1;
+    try aux.setField(l, t, "__name", try l.newStringValue(sleep_key));
+    try aux.lockMetatable(l, t);
+    try aux.setField(l, g.registry.as(Table), sleep_key, Value.obj(.table, t));
+    g.ext.put(g.gpa, sleep_key, t) catch return l.raiseMem();
+    return t;
+}
+
 /// `coroutine.sleep(seconds)` returns a coroutine whose resume waits until
 /// `seconds` have passed and then ends it.
 pub fn sleep(l: *Thread) Error!u32 {
@@ -128,6 +145,7 @@ pub fn sleep(l: *Thread) Error!u32 {
     st.* = .{ .ns = ns, .forever = forever };
     const uv = Value.obj(.userdata, u);
     try l.push(uv);
+    u.metatable = try sleepMeta(l);
     _ = try once(l, sleepWait, "sleep", uv);
     return 1;
 }
@@ -142,8 +160,10 @@ pub fn checkClosed(l: *Thread) Error!void {
 fn sleepWait(l: *Thread) Error!u32 {
     const v = l.arg(1);
     if (v.tag != .userdata) return 0;
-    // The state of a sleep is a userdata of this size with no metatable.
-    if (v.as(Userdata).metatable != null or v.as(Userdata).size != @sizeOf(Sleep)) return 0;
+    // The state of a sleep is a userdata with the metatable of the
+    // runtime for it, which no other value carries.
+    const meta: *Table = @ptrCast(@alignCast(l.g.ext.get(sleep_key) orelse return 0));
+    if (v.as(Userdata).metatable != meta or v.as(Userdata).size != @sizeOf(Sleep)) return 0;
     const st: *Sleep = @ptrCast(@alignCast(v.as(Userdata).data()));
     const g = l.g;
     if (st.forever) {

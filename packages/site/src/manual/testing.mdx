@@ -114,6 +114,8 @@ The runner reports the two failures as follows.
 
 A power assert that passes returns what the standard `assert` returns, all of its arguments, so `select(2, assert(coroutine.resume(co)))` reads the first result of the coroutine in a test file as it does anywhere else. Only the `assert` calls written in the test file report this way, while modules that the test file requires keep the standard `assert`.
 
+A failed comparison also shows the variables and the field paths inside each side. The runner reads them again for the report, only after the comparison failed. An `__index` metamethod on such a path therefore runs once more, and a read that raises an error stays out of the report. The calls inside the comparison run once.
+
 ## Case tables
 
 A _case table_ runs one test with many inputs. The runner reports each input as a test of its own, so one failing input does not hide the others. A case table is a table named `NAME_cases` whose entries the runner passes to the test `NAME_test`, one call per entry. When an entry is a table, its array items are the arguments of the call. Any other entry is the single argument. The case table may be a local, a declared global, or a global assigned at the top level of the file. The following file tests `add` with three pairs of numbers and their expected sums.

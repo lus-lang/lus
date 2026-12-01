@@ -531,6 +531,8 @@ const Kqueue = struct {
     fn start(b: *Kqueue, l: *Thread, s: *Shared) StartError!void {
         const kq = std.c.kqueue();
         if (kq < 0) return error.Unavailable;
+        // The system gives a kqueue to no child that a fork creates, so
+        // the time before this flag is set leaks nothing.
         _ = std.c.fcntl(kq, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
         b.kq = kq;
         if (s.is_file) {
