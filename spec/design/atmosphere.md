@@ -290,7 +290,7 @@ An author who keeps a package's main repository elsewhere, such as on GitHub, re
 - **Mirror.** Atmosphere fetches from the upstream when the upstream sends a push webhook, when the author runs `atmos sync`, and every hour. It validates the fetched refs exactly as it validates a push, publishes the refs that pass, and records a diagnostic for each ref that fails, which the package page and `atmos status` show. The repository on `git.atmosp.here` holds the published refs.
 - **Redirect.** Atmosphere fetches and validates in the same way, but it stores only the published commits. A clone of `git.atmosp.here/2.0/dates.git` receives a redirect to the upstream.
 
-In both modes the upstream may contain anything, because atmosphere publishes only what passes its rules. An unsigned tag or a refused version upstream is never served. A GitHub webhook is authenticated with HMAC-SHA256 over its body.
+In both modes the upstream may contain anything, because atmosphere publishes only what passes its rules. An unsigned tag or a refused version upstream is never served. The server authenticates a GitHub webhook, which arrives at `POST /api/v1/webhooks/github`, with HMAC-SHA256 over its body under the setting `webhook_secret`.
 
 ## The server
 
