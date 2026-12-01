@@ -348,8 +348,15 @@ fn spawnResolved(l: *Thread, exe: []const u8, argv: []const []const u8, cwd: ?[]
                 .file => |f| se = .{ .file = f },
                 .pipe => {
                     var fds: [2]c_int = undefined;
-                    if (std.c.pipe(&fds) != 0) return startError(l, exe, error.SystemResources);
-                    for (fds) |fd| _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
+                    // Where the system has it, one call makes the pipe with
+                    // both ends closed on exec, so a process that another
+                    // thread starts in between inherits neither.
+                    if (comptime builtin.os.tag == .linux) {
+                        if (std.c.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return startError(l, exe, error.SystemResources);
+                    } else {
+                        if (std.c.pipe(&fds) != 0) return startError(l, exe, error.SystemResources);
+                        for (fds) |fd| _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
+                    }
                     merged = fds;
                     const w: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
                     so = .{ .file = w };

@@ -437,22 +437,27 @@ fn createLink(l: *Thread) Error!u32 {
     const at = try aux.checkBytes(l, 1);
     const target = try aux.checkBytes(l, 2);
     try pledge.require(l, "fs:write", at);
+    const io = l.g.io;
+    const cwd = Dir.cwd();
+    // Windows makes a link to a directory of another kind than a link to
+    // a file, so the call looks at the target where the link leads.
+    var is_dir = false;
     // The target is gated too, so a script cannot plant a link that leads
     // outside its writable scope. The system resolves a relative target
     // from the directory of the link, so the check reads it from there.
     if (std.fs.path.isAbsolute(target)) {
         try pledge.require(l, "fs:write", target);
+        if (windows) {
+            if (cwd.statFile(io, target, .{})) |st| is_dir = st.kind == .directory else |_| {}
+        }
     } else {
         const dir = std.fs.path.dirname(withoutTrailingSeparators(at)) orelse ".";
         const from_link = std.fs.path.join(l.g.gpa, &.{ dir, target }) catch return l.raiseMem();
         defer l.g.gpa.free(from_link);
         if (!pledge.allowed(l, "fs:write", from_link)) return l.raiseFmt("permission \"fs:write\" denied for '{s}'", .{target});
-    }
-    const io = l.g.io;
-    const cwd = Dir.cwd();
-    var is_dir = false;
-    if (windows) {
-        if (cwd.statFile(io, target, .{})) |st| is_dir = st.kind == .directory else |_| {}
+        if (windows) {
+            if (cwd.statFile(io, from_link, .{})) |st| is_dir = st.kind == .directory else |_| {}
+        }
     }
     cwd.symLink(io, target, at, .{ .is_directory = is_dir }) catch |e|
         return l.raiseFmt("failed to create symlink '{s}' -> '{s}': {s}", .{ at, target, errMsg(e) });

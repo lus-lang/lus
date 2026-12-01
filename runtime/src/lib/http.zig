@@ -646,10 +646,13 @@ fn linesNext(l: *Thread) Error!u32 {
             st.pending.items.len = rest;
             return aux.ret(l, Value.obj(.vector, line));
         }
-        if (st.pending.items.len > limit + 1) return net.raiseFail(l, "limit", 0, "line too long", .{});
+        if (st.pending.items.len > limit +| 1) return net.raiseFail(l, "limit", 0, "line too long", .{});
         if (st.done or co.status == .dead or co.status == .ok or co.status == .err) {
             st.done = true;
             if (st.pending.items.len == 0) return aux.retNil(l);
+            // The byte past the limit that a pending line may hold is
+            // room for the "\r" of a line end. The last line has none.
+            if (st.pending.items.len > limit) return net.raiseFail(l, "limit", 0, "line too long", .{});
             const line = try vector.newVector(l, st.pending.items);
             st.pending.clearRetainingCapacity();
             return aux.ret(l, Value.obj(.vector, line));

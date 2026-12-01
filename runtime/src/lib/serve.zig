@@ -537,25 +537,30 @@ fn acceptLoop(l: *Thread, s: *net.Server) Error!u32 {
             },
             else => return l.raiseFmt("accept: {s}", .{net.errText(e)}),
         };
-        net.linkConnection(s, sock);
-        s.live += 1;
-        sock.timeout_ms = s.idle_ms;
-        // The handshake runs inside the first read of the connection.
-        if (s.tls_config) |cfg| try net.tls.attach(l, sock, cfg, null);
-        // The socket is on the stack. Its connection gets a coroutine.
-        const co = try coroutine.newCoroutine(l, try connectionFn(l));
-        try l.push(Value.obj(.thread, co));
-        // Growing the coroutine and giving it a task raise on the
-        // coroutine, so their errors move to this thread.
-        co.ensure(5) catch return l.raise(co.err);
-        co.stack[1] = l.stack[l.top - 2];
-        co.stack[2] = l.stack[base + 1];
-        co.stack[3] = l.stack[base + 3];
-        co.stack[4] = l.stack[base];
-        co.top = 5;
-        const t = sched.ensureTask(co) catch return l.raise(co.err);
-        sched.attach(g, t, .fresh, 4);
-        l.top = base + 4;
+        {
+            net.linkConnection(s, sock);
+            s.live += 1;
+            // A connection that gets no coroutine closes here, which takes it
+            // out of the list of the server.
+            errdefer net.closeSocketOf(l, sock);
+            sock.timeout_ms = s.idle_ms;
+            // The handshake runs inside the first read of the connection.
+            if (s.tls_config) |cfg| try net.tls.attach(l, sock, cfg, null);
+            // The socket is on the stack. Its connection gets a coroutine.
+            const co = try coroutine.newCoroutine(l, try connectionFn(l));
+            try l.push(Value.obj(.thread, co));
+            // Growing the coroutine and giving it a task raise on the
+            // coroutine, so their errors move to this thread.
+            co.ensure(5) catch return l.raise(co.err);
+            co.stack[1] = l.stack[l.top - 2];
+            co.stack[2] = l.stack[base + 1];
+            co.stack[3] = l.stack[base + 3];
+            co.stack[4] = l.stack[base];
+            co.top = 5;
+            const t = sched.ensureTask(co) catch return l.raise(co.err);
+            sched.attach(g, t, .fresh, 4);
+            l.top = base + 4;
+        }
         // The connections that are ready run before the next accept.
         try sched.pass(l);
     }
@@ -1051,6 +1056,10 @@ fn buildResponse(l: *Thread, h: *Http, keep_in: bool, head: bool, stream: bool, 
             if (std.ascii.eqlIgnoreCase(name, "connection")) has_connection = true;
             if (std.ascii.eqlIgnoreCase(name, "upgrade")) has_upgrade = true;
             if (std.ascii.eqlIgnoreCase(name, "sec-websocket-accept")) has_accept = true;
+            // The server frames the body, so a coding that the handler
+            // names, as a copy of the headers of another response does,
+            // stays out of the response.
+            if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) continue;
             if (e.val.tag == .table) {
                 // A list sends one header line for each of its values.
                 const list = e.val.as(Table);

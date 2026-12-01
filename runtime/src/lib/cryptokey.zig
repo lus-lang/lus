@@ -260,6 +260,10 @@ const tag_oid = 0x06;
 const tag_seq = 0x30;
 const tag_ctx0 = 0xa0;
 const tag_ctx1 = 0xa1;
+/// The attributes of a PrivateKeyInfo, and its public key in the
+/// primitive and the constructed form.
+const tag_attributes = 0xa0;
+const tag_public = 0x81;
 
 const oid_rsa = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01 };
 const oid_ec = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01 };
@@ -299,6 +303,8 @@ const Der = struct {
             if (n == 0 or n > 4 or b.len - i < n) return error.InvalidKey;
             len = 0;
             for (b[i..][0..n]) |c| len = (len << 8) | c;
+            // DER writes a length in the fewest bytes that hold it.
+            if (b[i] == 0 or len < 0x80) return error.InvalidKey;
             i += n;
         }
         if (b.len - i < len) return error.InvalidKey;
@@ -394,13 +400,30 @@ fn pkcs8(r: *Der) KeyError!Key {
     switch (kind) {
         .rsa => {
             var s = try inner.seq();
+            try pkcs8End(r, &inner);
             return pkcs1Private(&s, try s.small());
         },
         .p256, .p384 => {
             var s = try inner.seq();
+            try pkcs8End(r, &inner);
             return sec1Private(&s, try s.small(), kind);
         },
-        .ed25519 => return edPrivate(try inner.next(tag_octets), null),
+        .ed25519 => {
+            const seed = try inner.next(tag_octets);
+            try pkcs8End(r, &inner);
+            return edPrivate(seed, null);
+        },
+    }
+}
+
+/// Checks what follows the key of a PrivateKeyInfo. The key fills its
+/// OCTET STRING, and only the attributes and the public key of the
+/// structure may come after it.
+fn pkcs8End(r: *Der, inner: *const Der) KeyError!void {
+    if (!inner.done()) return error.InvalidKey;
+    while (r.peek()) |tag| {
+        if (tag != tag_attributes and tag != tag_public and tag != tag_ctx1) return error.InvalidKey;
+        _ = try r.any();
     }
 }
 
@@ -433,7 +456,11 @@ pub fn fromDer(bytes: []const u8) KeyError!Key {
         tag_int => {
             const first = try r.uint();
             switch (r.peek() orelse return error.InvalidKey) {
-                tag_seq => return pkcs8(&r),
+                tag_seq => {
+                    // PrivateKeyInfo has the versions 0 and 1.
+                    if (first.len > 1 or (first.len == 1 and first[0] > 1)) return error.InvalidKey;
+                    return pkcs8(&r);
+                },
                 tag_octets => return sec1Private(&r, if (first.len == 1) first[0] else 0, null),
                 tag_int => {
                     // Two integers make an RSAPublicKey, more make an
@@ -992,6 +1019,28 @@ test "DER reader rejects truncated input" {
     try std.testing.expectError(error.InvalidKey, fromDer(&.{ 0x30, 0x84, 0xff, 0xff, 0xff, 0xff }));
     try std.testing.expectError(error.InvalidKey, fromDer(&.{ 0x30, 0x02, 0x02 }));
     try std.testing.expectError(error.InvalidKey, fromDer(""));
+}
+
+test "DER reader rejects a length in more bytes than it needs" {
+    const seed: [32]u8 = @splat(7);
+    const k = try edPrivate(&seed, null);
+    var der: std.ArrayList(u8) = .empty;
+    defer der.deinit(std.testing.allocator);
+    try toDer(&k, std.testing.allocator, &der);
+    try std.testing.expect(der.items[1] < 0x80);
+    // The same key with the length of its outer SEQUENCE in the long form.
+    try der.insert(std.testing.allocator, 1, 0x81);
+    try std.testing.expectError(error.InvalidKey, fromDer(der.items));
+    // A version that PrivateKeyInfo does not have.
+    _ = der.orderedRemove(1);
+    try std.testing.expectEqualSlices(u8, &.{ 0x02, 0x01, 0x00 }, der.items[2..5]);
+    der.items[4] = 2;
+    try std.testing.expectError(error.InvalidKey, fromDer(der.items));
+    // A byte after the key, inside the outer SEQUENCE.
+    der.items[4] = 0;
+    try der.append(std.testing.allocator, 0);
+    der.items[1] += 1;
+    try std.testing.expectError(error.InvalidKey, fromDer(der.items));
 }
 
 test "Ed25519 keys round trip through DER" {

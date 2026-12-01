@@ -650,6 +650,24 @@ local function network_lines_works_as_a_plain_function_test()
     assert(txt(nextline()) == "one" and txt(nextline()) == "two" and nextline() == nil)
 end
 
+-- The limit holds for the last line, which ends with the stream.
+local function network_lines_limits_the_last_line_test()
+    local function last_line(text)
+        local nextline = network.lines(coroutine.create(function()
+            coroutine.yield(text)
+        end), 4)
+
+        return catch nextline()
+    end
+
+    local ok, line = last_line("abcd")
+    assert(ok and txt(line) == "abcd")
+    local long, err = last_line("abcde")
+    assert(not long and string.find(tostring(err), "line too long", 1, true), tostring(err))
+    ok, line = last_line("abcd\r\n")
+    assert(ok and txt(line) == "abcd")
+end
+
 local function settimeout_nil_clears_the_timeout_test()
     local listener = tcp_bind("127.0.0.1", 0)
     local _, port = listener:getsockname()

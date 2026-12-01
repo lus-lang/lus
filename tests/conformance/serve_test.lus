@@ -1940,6 +1940,44 @@ local function a_repeated_connection_header_closes_test()
     end)
 end
 
+-- The server frames the body of a response. A coding that the handler
+-- names, as a copy of the headers of another response does, stays out.
+local function a_transfer_encoding_of_the_handler_is_left_out_test()
+    serving(function(req)
+        local headers = { ["Transfer-Encoding"] = "chunked" }
+
+        if req.path == "/stream" then
+            return 200, coroutine.create(function()
+                coroutine.yield("streamed")
+            end), headers
+        end
+
+        return 200, "whole", headers
+    end, function(port)
+        local sock <close> = connect(port)
+        sock:send(get("/"))
+        local head = txt(sock:receive("*l")) .. "\n"
+
+        while true do
+            local line = txt(sock:receive("*l"))
+
+            if line == "" then
+                break
+            end
+
+            head = `$head$(string.lower(line))\n`
+        end
+
+        assert(string.find(head, "content-length: 5", 1, true), head)
+        assert(not string.find(head, "transfer-encoding", 1, true), head)
+        assert(txt(sock:receive(5)) == "whole")
+
+        local code, body, headers = network.fetch(`http://127.0.0.1:$port/stream`)
+        assert(code == 200 and txt(body) == "streamed")
+        assert(headers["transfer-encoding"] == "chunked", tostring(headers["transfer-encoding"]))
+    end)
+end
+
 -- A response whose chunk line never ends, or runs on with extensions, is
 -- refused before the client has buffered it all.
 local function a_response_with_an_endless_chunk_line_is_refused_test()
