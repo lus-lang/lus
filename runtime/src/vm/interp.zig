@@ -562,6 +562,8 @@ fn Loop(comptime mode: Mode) type {
                     c.fr.pc = pc.*;
                     try runPendingFinalizers(l);
                     c.refresh(l, mode);
+                    // A finalizer may have set or cleared the hooks.
+                    if ((l.hook_mask != 0) != hooked) return error.SwitchLoop;
                 }
                 try tier(l, c, pc.*);
             }
@@ -801,6 +803,12 @@ pub fn run(l: *Thread, stop: usize, comptime mode: Mode, step_ins: u32) (Error |
                 @branchHint(.unlikely);
                 try runPendingFinalizers(l);
                 c.refresh(l, mode);
+                // A finalizer may have set or cleared the hooks. The
+                // instruction then runs in the loop that matches them.
+                if ((l.hook_mask != 0) != hooked) {
+                    c.fr.pc = pc - 1;
+                    return error.SwitchLoop;
+                }
             }
             const nb: usize = opc.b(ins);
             const nc: usize = opc.c(ins);
@@ -968,6 +976,8 @@ pub fn run(l: *Thread, stop: usize, comptime mode: Mode, step_ins: u32) (Error |
                     c.fr.pc = pc;
                     try runPendingFinalizers(l);
                     c.refresh(l, mode);
+                    // A finalizer may have set or cleared the hooks.
+                    if ((l.hook_mask != 0) != hooked) return error.SwitchLoop;
                 }
                 try tierLoop(l, &c, &pc, &budget);
             }
@@ -1112,6 +1122,12 @@ pub fn run(l: *Thread, stop: usize, comptime mode: Mode, step_ins: u32) (Error |
                 @branchHint(.unlikely);
                 try runPendingFinalizers(l);
                 c.refresh(l, mode);
+                // A finalizer may have set or cleared the hooks. The
+                // instruction then runs in the loop that matches them.
+                if ((l.hook_mask != 0) != hooked) {
+                    c.fr.pc = pc - 1;
+                    return error.SwitchLoop;
+                }
             }
             const func = c.fr.base + opc.a(ins);
             const nargs: u32 = if (nb != 0) nb - 1 else l.top - func - 1;

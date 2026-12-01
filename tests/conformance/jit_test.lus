@@ -1200,6 +1200,70 @@ local function a_hook_set_during_a_return_test()
     assert(lines >= 3, lines)
 end
 
+-- A finalizer runs at a call or at the end of a loop pass. When it sets
+-- a hook there, the function called next runs under the hook, in the
+-- interpreter as in native code.
+local function a_hook_set_by_a_finalizer_test()
+    local lines = 0
+    local watched
+    local armed = false
+    local fired = false
+
+    local function count_lines()
+        if debug.getinfo(2, "f").func == watched then
+            lines = lines + 1
+        end
+    end
+
+    local function callee(n)
+        local v = n
+        v = v + 1
+        v = v * 2
+        return v
+    end
+
+    -- Allocates until a collection has run the finalizer.
+    local function driver()
+        local total = 0
+
+        for i = 1, 200000 do
+            local t = { i }
+            total = total + callee(t[1])
+
+            if fired then
+                break
+            end
+        end
+
+        return total
+    end
+
+    for _ = 1, 20 do
+        fired = true
+        driver()
+    end
+
+    hot(callee, 1)
+    fired = false
+    watched = callee
+    armed = true
+
+    setmetatable({}, {
+        __gc = function()
+            if armed and not fired then
+                fired = true
+                debug.sethook(count_lines, "l")
+            end
+        end,
+    })
+
+    driver()
+    debug.sethook()
+    armed = false
+    assert(fired, "no collection ran the finalizer")
+    assert(lines >= 3, lines)
+end
+
 local function collection_test()
     local function churn(n)
         local keep = {}
