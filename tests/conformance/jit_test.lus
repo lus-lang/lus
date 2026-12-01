@@ -1139,6 +1139,44 @@ local function a_hook_set_during_a_return_test()
     calls_sets(count)
     debug.sethook()
     assert(returns >= 1, returns)
+
+    -- The lines of the caller after the call run under the hook as well.
+    local lines = 0
+
+    local function count_lines()
+        if debug.getinfo(2, "f").func == watched then
+            lines = lines + 1
+        end
+    end
+
+    local line_closing = setmetatable({}, {
+        __close = function()
+            if armed then
+                debug.sethook(count_lines, "l")
+            end
+        end,
+    })
+
+    local function closes_with_lines()
+        local _c <close> = line_closing
+        return 1
+    end
+
+    local function works_after_the_call(n)
+        local v = closes_with_lines()
+        v = v + n
+        v = v * 2
+        v = v - 1
+        return v
+    end
+
+    hot(works_after_the_call, 1)
+    watched = works_after_the_call
+    armed = true
+    assert(works_after_the_call(1) == 3)
+    debug.sethook()
+    armed = false
+    assert(lines >= 3, lines)
 end
 
 local function collection_test()
