@@ -171,6 +171,27 @@ local function extract_function_keeps_a_captured_local_an_upvalue_test()
     assert(string.find(after, "local function extracted()\n", 1, true), after)
 end
 
+-- The selection counts characters, and the tree counts bytes. A string
+-- with characters of several bytes before the selection on its line
+-- leaves the refactoring where the selection is.
+local function extract_local_after_characters_of_several_bytes_test()
+    local src = "local a, b = 2, 3\nlocal s, y = 'é😀', a * b + 1\nprint(s, y)\n"
+    local after = same_behavior(src, select(src, "a * b"), "Extract into a local")
+    assert(
+        string.find(after, "local extracted = a * b\nlocal s, y = 'é😀', extracted + 1", 1, true),
+        after
+    )
+end
+
+-- An interpolated string ends at the quote that closes it, past the
+-- strings inside its expressions.
+local function a_token_ends_past_a_nested_interpolation_test()
+    local src = "local s = `a $(`b $(n)` .. \"`\") c` print(s)"
+    local open = string.find(src, "`", 1, true)
+    local close = string.find(src, "` print", 1, true)
+    assert(refactor.internal.token_end(src, open) == close, refactor.internal.token_end(src, open))
+end
+
 local function interpolation_and_concatenation_convert_test()
     local src = "for i = 1, 2 do\n    print(`item $(i * 2) of $i`)\nend\n"
     local after = same_behavior(

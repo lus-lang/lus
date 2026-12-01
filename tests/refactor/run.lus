@@ -14,8 +14,8 @@
 -- none. Each failure is printed with the refactoring and the edited text,
 -- and the exit status is 1 when any refactoring changed a result.
 
-global arg, assert, fs, io, ipairs, loadfile, math, os, pairs, pledge, print, string, table,
-    tonumber
+global arg, assert, fs, io, ipairs, loadfile, math, os, package, pairs, pledge, print, require,
+    string, table, tonumber
 
 pledge("exec", "fs", "env", "load")
 
@@ -43,7 +43,18 @@ local per_kind = tonumber(opts["per-kind"])
 local lus = opts.lus or arg[-1]
 local out = opts.out or `$(os.tmpname())-refactor`
 
-local refactor = assert(loadfile(`$root/packages/language-server/operations/refactor.lus`))()
+-- The refactorings require other modules of the language server.
+table.insert(package.searchers, 2, function(name)
+    if rest = string.match(name, "^lus%-language%.(.+)$") then
+        if path = package.searchpath(rest, `$root/packages/language-server/?.lus`) then
+            return assert(loadfile(path)), path
+        end
+    end
+
+    return nil
+end)
+
+local refactor = require("lus-language.operations.refactor")
 local I = refactor.internal
 
 local function sh(cmd)

@@ -722,10 +722,7 @@ const Exporter = struct {
                 const n = try x.node("repeat", p);
                 // The condition sees the locals of the body.
                 try x.statListOpen(n, r.body.stats);
-                // The reference parser stores the condition through its
-                // "current statement" pointer, which most statements of
-                // the body reset.
-                if (!resetsCurrent(r.body.stats)) try x.setNode(n, "cond", try x.expr(r.cond));
+                try x.setNode(n, "cond", try x.expr(r.cond));
                 break :blk n;
             },
             .if_ => |f| blk: {
@@ -794,18 +791,6 @@ const Exporter = struct {
         };
         x.endAt(n, s.span.end);
         return n;
-    }
-
-    /// True when one of `stats` resets the reference parser's current
-    /// statement: every statement but empty ones, `break`, labels,
-    /// recovered tokens, and `do` blocks made only of those.
-    fn resetsCurrent(stats: []*ast.Stat) bool {
-        for (stats) |s| switch (s.kind) {
-            .empty, .break_, .label, .recovered => {},
-            .do_ => |b| if (resetsCurrent(b.stats)) return true,
-            else => return true,
-        };
-        return false;
     }
 
     fn condStart(c: ast.Cond) u32 {

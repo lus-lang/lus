@@ -1,4 +1,4 @@
-global string
+global ipairs, math, pairs, string, type
 
 local position = {}
 
@@ -18,6 +18,83 @@ function position.build_line_index(text)
     -- sentinel: one past end of string
     index[#index + 1] = #text + 1
     return index
+end
+
+-- The columns of line `text` by byte column, where a character past
+-- U+FFFF takes `astral` columns and any other character takes one. Both
+-- count from 1, and the entry after the last character is the end of
+-- the line.
+local function columns_by_byte(text, astral)
+    local map = {}
+    local at_byte = 1
+    local at = 1
+
+    for k = 1, #text do
+        local cp = string.byte(text, k)
+        map[at_byte] = at
+        at_byte = at_byte + (cp < 0x80 and 1 or cp < 0x800 and 2 or cp < 0x10000 and 3 or 4)
+        at = at + (cp > 0xFFFF and astral or 1)
+    end
+
+    map[at_byte] = at
+    return map
+end
+
+local POSITION_FIELDS = {
+    { "line", "column" },
+    { "endline", "endcolumn" },
+    { "nameline", "namecolumn" },
+}
+
+-- Converts every position of a tree that `debug.parse` made of `text`,
+-- whose columns count bytes. With an `astral` of 2 the columns count
+-- UTF-16 code units, as LSP does, and with 1 they count characters, as
+-- the string functions do. A line of ASCII has the same columns in each.
+function position.convert_columns(tree, text, astral)
+    local lines = string.split(text, "\n")
+    local maps = {}
+    local seen = {}
+
+    local function convert(line, column)
+        local line_text = lines[line]
+
+        if not line_text or string.bytelen(line_text) == #line_text then
+            return column
+        end
+
+        local map = maps[line]
+
+        if not map then
+            map = columns_by_byte(line_text, astral)
+            maps[line] = map
+        end
+
+        return map[column] or column
+    end
+
+    local function walk(node)
+        if seen[node] then
+            return
+        end
+
+        seen[node] = true
+
+        for _, pair in ipairs(POSITION_FIELDS) do
+            local line, column = node[pair[1]], node[pair[2]]
+
+            if math.type(line) == "integer" and math.type(column) == "integer" then
+                node[pair[2]] = convert(line, column)
+            end
+        end
+
+        for _, child in pairs(node) do
+            if type(child) == "table" then
+                walk(child)
+            end
+        end
+    end
+
+    walk(tree)
 end
 
 -- How many UTF-16 code units the character with code point `cp` takes.

@@ -1,4 +1,6 @@
-global debug, error, ipairs, math, pairs, setmetatable, string, table, tostring, type
+global debug, error, ipairs, math, pairs, require, setmetatable, string, table, tostring, type
+
+local position = require("lus-language.util.position")
 
 -- Refactoring assists: extract local, inline local, extract function, and
 -- conversion between interpolation and concatenation. Each one keeps what
@@ -95,6 +97,62 @@ local function first_offset(starts, node)
     return best
 end
 
+local string_end
+
+-- The offset of the `)` that closes the expression of an interpolated
+-- string, which starts at `at`. The expression may hold strings, and
+-- those may hold expressions of their own.
+local function expression_end(text, at)
+    local depth = 1
+    local i = at
+
+    while i <= #text do
+        local d = string.sub(text, i, i)
+
+        if d == "\"" or d == "'" or d == "`" then
+            i = string_end(text, i) + 1
+        elseif d == "(" then
+            depth = depth + 1
+            i = i + 1
+        elseif d == ")" then
+            depth = depth - 1
+
+            if depth == 0 then
+                return i
+            end
+
+            i = i + 1
+        else
+            i = i + 1
+        end
+    end
+
+    return #text
+end
+
+-- The offset of the quote that closes the string whose opening quote is
+-- at `at`.
+function string_end(text, at)
+    local quote = string.sub(text, at, at)
+    local i = at + 1
+
+    while i <= #text do
+        local d = string.sub(text, i, i)
+
+        if d == "\\" then
+            i = i + 2
+        elseif d == quote then
+            return i
+        elseif quote == "`" and string.sub(text, i, i + 1) == "$(" then
+            i = expression_end(text, i + 2) + 1
+        else
+            i = i + 1
+        end
+    end
+
+    return #text
+end
+
 -- The offset of the last character of the token that starts at `at`: a
 -- name, keyword, or number, a quoted or long string, `...`, or one
 -- character of punctuation.
@@ -102,21 +160,7 @@ local function token_end(text, at)
     local c = string.sub(text, at, at)
 
     if c == "\"" or c == "'" or c == "`" then
-        local i = at + 1
-
-        while i <= #text do
-            local d = string.sub(text, i, i)
-
-            if d == "\\" then
-                i = i + 2
-            elseif d == c then
-                return i
-            else
-                i = i + 1
-            end
-        end
-
-        return #text
+        return string_end(text, at)
     end
 
     if c == "[" then
@@ -173,66 +217,13 @@ local function shift_tree(node, shift)
     end)
 end
 
--- The tree of `text`, or nil when it does not parse. The tree leaves out
--- the condition of a `repeat` loop, as the reference parser it follows
--- does, so the condition is parsed from the text after `until` and added
--- as the `cond` of the loop.
+-- The tree of `text`, or nil when it does not parse. Its columns count
+-- characters, as the offsets into the text do.
 local function parse(text)
     local tree = parse_raw(text)
 
-    if not tree then
-        return nil
-    end
-
-    local starts = line_starts(text)
-    local ok = true
-
-    local function fill(node)
-        if node.type == "repeat" and not node.cond and node.endline then
-            local stop = token_end(text, to_offset(starts, node.endline, node.endcolumn))
-            local last = node.children and node.children[#node.children]
-            local body_end = last
-                and last.endline
-                and (token_end(text, to_offset(starts, last.endline, last.endcolumn)) + 1)
-                or (to_offset(starts, node.line, node.column) + 6)
-            local kw = string.find(text, "%f[%w_]until%f[^%w_]", body_end)
-
-            if not kw or kw > stop then
-                ok = false
-                return
-            end
-
-            local cond_from = kw + 5
-            local src = string.sub(text, cond_from, stop)
-            local prefix = "return ("
-            local sub = parse_raw(`$prefix$src)`)
-
-            if not sub?.children[1]?.values then
-                ok = false
-                return
-            end
-
-            local sl, sc = to_pos(starts, cond_from)
-            local cond = sub.children[1].values[1]
-
-            shift_tree(cond, function(line, col)
-                if line == 1 then
-                    return sl, col - #prefix + sc - 1
-                end
-
-                return line + sl - 1, col
-            end)
-
-            node.cond = cond
-        end
-
-        each_child(node, fill)
-    end
-
-    fill(tree)
-
-    if not ok then
-        return nil
+    if tree then
+        position.convert_columns(tree, text, 1)
     end
 
     return tree

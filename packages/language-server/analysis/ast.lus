@@ -2,6 +2,7 @@ global require, debug, string, tonumber, type
 
 local document = require("lus-language.document")
 local modules = require("lus-language.analysis.modules")
+local position = require("lus-language.util.position")
 
 local ast = {}
 
@@ -53,6 +54,10 @@ function ast.parse(uri)
     end
 
     if tree then
+        -- `debug.parse` counts a column in bytes, and LSP counts a
+        -- character in UTF-16 code units. The rest of the server compares
+        -- and sends the columns of the tree in the unit of the protocol.
+        position.convert_columns(tree, doc.text, 2)
         local errors = tree.errors or {}
         document.set_ast(uri, tree, errors)
         modules.build_deps(uri, tree)

@@ -830,6 +830,31 @@ local function jumps_to_function_definition_test()
     close_doc(uri)
 end
 
+-- The string before the names holds a character of two bytes and one of
+-- four bytes and two UTF-16 code units. LSP counts code units, so the
+-- declaration of `target` starts at character 22 and its use at 39.
+local function finds_a_name_after_characters_of_several_bytes_test()
+    local uri = open_doc('local s = "é😀" local target = 1 print(target)')
+    local result = definition.compute(uri, { line = 0, character = 40 })
+    assert(result ~= nil, "no definition at the use of the name")
+    assert(result.range.start.character == 22, tostring(result.range.start.character))
+    local found = references.compute(uri, { line = 0, character = 23 }, false)
+    assert(
+        #found == 1 and found[1].range.start.character == 39,
+        tostring(found[1]?.range.start.character)
+    )
+    close_doc(uri)
+end
+
+-- The condition of a `repeat` loop sees the locals of the body.
+local function finds_a_local_of_the_body_in_a_repeat_condition_test()
+    local uri = open_doc("repeat\n    local done = true\nuntil done")
+    local result = definition.compute(uri, { line = 2, character = 7 })
+    assert(result ~= nil, "no definition for the name in the condition")
+    assert(result.range.start.line == 1, tostring(result.range.start.line))
+    close_doc(uri)
+end
+
 local function returns_nil_for_unresolved_names_test()
     local uri = open_doc("local x = unknown_thing")
     local result = definition.compute(uri, { line = 0, character = 10 })
