@@ -303,7 +303,8 @@ attnamelist   = Name [ attribs ] { ',' Name [ attribs ] } ;
 groupnamelist = attnamelist ;   (* every name carries the 'group' attribute *)
 
 attribs    = '<' attrib { ',' attrib } '>' ;
-attrib     = 'const' | 'close' | 'group'                 (* contextual names *)
+attrib     = 'const' | 'close' | 'group' | 'meta'
+           | 'lazy' | 'observe' | 'context'              (* contextual names *)
            | attrexpr ;
 attrexpr   = subexpr(3) ;      (* stops at comparison, 'and', 'or' *)
 
@@ -468,7 +469,7 @@ This is a byte-level peek, so whitespace matters. `if a <b then` is read as an a
 
 **Attribute lists versus comparisons in declarations.** After the name in `local`, `global`, a group field, or an assignment condition, a `<` always opens an attribute list. A declaration takes at most one attribute list per name. A second list such as `local x <const> <const> = 1` fails with `unexpected symbol near '<'`.
 
-**Attribute names.** Inside `< >`, an attribute whose first token is the name `const`, `close`, or `group` is the corresponding compile-time attribute and consists of that single token. Every other attribute is parsed as `subexpr(3)`, which accepts arithmetic, bitwise, concatenation, calls, indexing, function literals, and parenthesized expressions, and stops at any comparison operator, `and`, or `or`. **Tested** (`runtime_attrs_test.lus`): `<handlers[1+2]>`, `<function(name, value) return value + 100 end>`, `<(use_doubler and double or triple)>`, `<(handlers.get())>`, `<attrs["my" .. "handler"]>`, and `<handlers[2 | 4]>` all parse.
+**Attribute names.** Inside `< >`, an attribute whose first token is the name `const`, `close`, `group`, `meta`, `lazy`, `observe`, or `context` is the corresponding compile-time attribute and consists of that single token. Every other attribute is parsed as `subexpr(3)`, which accepts arithmetic, bitwise, concatenation, calls, indexing, function literals, and parenthesized expressions, and stops at any comparison operator, `and`, or `or`. **Tested** (`runtime_attrs_test.lus`): `<handlers[1+2]>`, `<function(name, value) return value + 100 end>`, `<(use_doubler and double or triple)>`, `<(handlers.get())>`, `<attrs["my" .. "handler"]>`, and `<handlers[2 | 4]>` all parse.
 
 **Optional chain extent.** A `?` is a suffix like any other. It may appear anywhere in the suffix chain, any number of times, including at the very end (`x = t?`).
 
