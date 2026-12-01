@@ -66,8 +66,10 @@ fn ReturnOf(comptime o: Op) type {
                 },
             };
             const s = StepOf(o).step(l, pc, stop, ins);
-            // A variable that the return closed may have set a hook, which
-            // the interpreter runs from the caller on.
+            // With a hook set, the caller continues in the interpreter,
+            // which runs the hook. A function that sets a hook while a
+            // return closes its variables leaves native code inside the
+            // step, so this guards the paths that reach here another way.
             if (back != 0 and l.hook_mask == 0 and s == interp.Step.dispatch and l.frames.items.len == depth - 1) {
                 l.g.jit.resume_addr = back;
                 l.g.jit.resume_count = n;
