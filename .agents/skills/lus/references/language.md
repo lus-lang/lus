@@ -275,7 +275,7 @@ pledge("fs:read")
 pledge("seal")
 ```
 
-`pledge("seal")` freezes the permission set. A grant without a value covers the grants of the same permission with values, whichever comes first. `pledge("~exec")` denies a permission for good. Permission values narrow a grant: `fs:read=/var/log/*`, `network:http=api.example.com`, `network:server=127.0.0.1:8080`.
+`pledge("seal")` freezes the permission set. A grant without a value covers the grants of the same permission with values, whichever comes first. `pledge("~exec")` denies a permission for good. Permission values narrow a grant: `fs:read=/var/log/**`, `network:http=api.example.com`, `network:server=127.0.0.1:8080`.
 
 ## Modules
 

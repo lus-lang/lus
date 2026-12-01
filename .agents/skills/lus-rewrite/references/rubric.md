@@ -28,7 +28,7 @@ A total of 9 or more suggests `rewrite`. From 5 to 8, suggest `partial`: port th
 
 ## Examples
 
-- A 3,000-line Python script that reads CSV, calls a JSON API, and writes SQLite scores 11. Verdict: rewrite. Improvements: one executable, three dependencies removed, `pledge("fs:read=./in/*", "fs:write=./out/*", "network:http=api.example.com")`.
+- A 3,000-line Python script that reads CSV, calls a JSON API, and writes SQLite scores 11. Verdict: rewrite. Improvements: one executable, three dependencies removed, `pledge("fs:read=./in/**", "fs:write=./out/**", "network:http=api.example.com")`.
 - A Node.js HTTP service of 20,000 lines on Express with a Postgres driver scores 6. Verdict: partial. Port the request handlers that do the heavy text work onto `network.serve`, and keep the database layer behind an internal endpoint until a Postgres client exists in Lus.
 - A C++ image codec library used by other projects meets the first hard stop. Verdict: fork or new major. Offer a Lus command line front end that embeds the codec through `lus.h`, which gives scripting and sandboxing without touching the library's interface.
 - A Lua 5.4 game scripting layer embedded in a C engine meets no hard stop if the engine is the project's own. Verdict: rewrite, often in an afternoon. `lus check` reports the Lua idioms that have a Lus form, and the host switches from the Lua C API to `lus.h`.

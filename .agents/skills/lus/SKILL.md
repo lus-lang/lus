@@ -27,11 +27,11 @@ A script declares the globals it uses at the top of the file, then pledges the p
 ```lus nocheck
 global fs, network, pledge, print, tojson
 
-pledge("fs:read=./data/*", "network:http")
+pledge("fs:read=./data/**", "network:http")
 pledge("seal")
 ```
 
-Grant the narrowest permission that works. `fs:read=./data/*` beats `fs:read`, which beats `fs`. A grant without a value covers every grant of the same permission with a value, in either order, so `pledge("fs", "fs:read=./data/*")` allows every file access. The permission names are `fs`, `fs:read`, `fs:write`, `fs:exec`, `network`, `network:http`, `network:tcp`, `network:udp`, `network:tls`, `network:server`, `exec`, `env`, `env:read`, `env:write`, `load`, and `worker`. Test files pledge exactly like scripts.
+Grant the narrowest permission that works. `fs:read=./data/**` beats `fs:read`, which beats `fs`. A grant without a value covers every grant of the same permission with a value, in either order, so `pledge("fs", "fs:read=./data/**")` allows every file access. The permission names are `fs`, `fs:read`, `fs:write`, `fs:exec`, `network`, `network:http`, `network:tcp`, `network:udp`, `network:tls`, `network:server`, `exec`, `env`, `env:read`, `env:write`, `load`, and `worker`. Test files pledge exactly like scripts.
 
 ## Reach for the standard library first
 
@@ -93,11 +93,11 @@ local function slugify(s)
     return (s:lower():gsub("[^%w]+", "-"):gsub("^-+", ""):gsub("-+$", ""))
 end
 
-function slugify_test()
+local function slugify_test()
     assert(slugify("Hello, World!") == "hello-world")
 end
 
-function snapshot_test()
+local function snapshot_test()
     snapshot({ slugify("A b"), slugify("  x  ") })
 end
 ```
