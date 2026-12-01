@@ -122,7 +122,8 @@ pub const Arena = struct {
                 return @as([*]u8, @ptrFromInt(start))[0..need];
             }
             if (attempt == 1) break;
-            const size = std.mem.alignForward(usize, @max(need, chunk_size), std.heap.pageSize());
+            // A chunk starts with its header, which leaves the rest for blocks.
+            const size = std.mem.alignForward(usize, @max(need + header, chunk_size), std.heap.pageSize());
             // Room for the two list entries a later free may need.
             a.chunks.ensureUnusedCapacity(gpa, 1) catch return null;
             a.free.ensureUnusedCapacity(gpa, 2) catch return null;

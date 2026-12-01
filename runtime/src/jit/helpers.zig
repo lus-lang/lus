@@ -66,7 +66,9 @@ fn ReturnOf(comptime o: Op) type {
                 },
             };
             const s = StepOf(o).step(l, pc, stop, ins);
-            if (back != 0 and s == interp.Step.dispatch and l.frames.items.len == depth - 1) {
+            // A variable that the return closed may have set a hook, which
+            // the interpreter runs from the caller on.
+            if (back != 0 and l.hook_mask == 0 and s == interp.Step.dispatch and l.frames.items.len == depth - 1) {
                 l.g.jit.resume_addr = back;
                 l.g.jit.resume_count = n;
             }
@@ -300,6 +302,9 @@ pub fn tailNative(l: *Thread, ins_word: usize, pc_word: usize) callconv(jit.cc) 
             error.Yield => interp.Step.yielded,
         };
     };
+    // The native may have set a hook. The interpreter continues at the
+    // return that follows the tail call, and runs the hook of the return.
+    if (l.hook_mask != 0) return interp.Step.interpret;
     return interp.Step.next;
 }
 

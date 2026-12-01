@@ -192,7 +192,9 @@ fn callFromCode(l: *Thread, ins: u32, pc: u32, stop: usize, depth: u32) callconv
         st = @intCast(helpers.steps[@backingInt(Op.call)](l, pc, stop, ins));
         if (st <= Step.skip) return st;
     }
-    while (st == Step.dispatch and l.frames.items.len == depth + 1 and nest_depth < max_nest) {
+    // A frame continues in the interpreter once a hook is set, which a
+    // finalizer that ran inside the call may have done.
+    while (st == Step.dispatch and l.hook_mask == 0 and l.frames.items.len == depth + 1 and nest_depth < max_nest) {
         const top = l.frame();
         const cl = top.closure orelse break;
         const code_ptr = cl.proto.jit_code orelse break;
@@ -1370,6 +1372,10 @@ const Emitter = struct {
         e.i32c(1);
         e.op(W.i32_add);
         e.op(W.i32_ne);
+        e.brIf(0);
+        // With a hook set, the new frame runs in the interpreter.
+        e.get(C.l);
+        e.load8(@offsetOf(Thread, "hook_mask"));
         e.brIf(0);
         e.get(C.l);
         e.load32(lay.frames_ptr);

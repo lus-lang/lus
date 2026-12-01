@@ -1082,6 +1082,65 @@ local function hooks_test()
     assert(count > 300 * 100)
 end
 
+-- A hook that a function sets while it returns takes its caller to the
+-- hooked interpreter: in a variable that the return closes, and in a
+-- native that the function calls in tail position.
+local function a_hook_set_during_a_return_test()
+    local returns = 0
+    local armed = false
+
+    local watched
+
+    -- Counts the returns of the watched function alone.
+    local function count()
+        if debug.getinfo(2, "f").func == watched then
+            returns = returns + 1
+        end
+    end
+
+    local closing = setmetatable({}, {
+        __close = function()
+            if armed then
+                debug.sethook(count, "r")
+            end
+        end,
+    })
+
+    local function closes()
+        local _c <close> = closing
+        return 1
+    end
+
+    local function calls_closes()
+        local v = closes()
+        return v
+    end
+
+    hot(calls_closes)
+    watched = calls_closes
+    armed = true
+    calls_closes()
+    debug.sethook()
+    armed = false
+    assert(returns >= 1, returns)
+    returns = 0
+
+    local function sets(h)
+        return debug.sethook(h, "r")
+    end
+
+    local function calls_sets(h)
+        sets(h)
+        return 1
+    end
+
+    hot(calls_sets)
+    watched = calls_sets
+    calls_sets(count)
+    debug.sethook()
+    assert(returns >= 1, returns)
+end
+
 local function collection_test()
     local function churn(n)
         local keep = {}

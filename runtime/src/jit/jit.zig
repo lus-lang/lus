@@ -465,12 +465,17 @@ pub const Target = extern struct {
 pub fn dispatch(l: *Thread) callconv(cc) Target {
     const fr = l.frame();
     const js = &l.g.jit;
+    const none: Target = .{ .addr = 0, .base = 0 };
     if (js.resume_addr != 0) {
         const addr = js.resume_addr;
         js.resume_addr = 0;
+        // With a hook set, the frame continues in the interpreter. The
+        // general return has already placed the results.
+        if (l.hook_mask != 0) return none;
         return .{ .addr = addr, .base = fr.base };
     }
-    const none: Target = .{ .addr = 0, .base = 0 };
+    // A step may have set a hook, in a finalizer or a metamethod.
+    if (l.hook_mask != 0) return none;
     const cl = fr.closure orelse return none;
     const p = cl.proto;
     if (p.jit_code == null) {
