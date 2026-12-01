@@ -1084,7 +1084,8 @@ end
 
 -- A hook that a function sets while it returns takes its caller to the
 -- hooked interpreter: in a variable that the return closes, and in a
--- native that the function calls in tail position.
+-- native that the function calls in tail position. The caller then runs
+-- the hook for its own return and for each of its lines after the call.
 local function a_hook_set_during_a_return_test()
     local returns = 0
     local armed = false

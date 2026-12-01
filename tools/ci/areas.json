@@ -328,6 +328,14 @@
       "tests": ["{path}"]
     },
     {
+      "name": "conformance-jit",
+      "about": "A changed test of the JIT tiers runs on every runner, because each runner compiles with another back end or calling convention.",
+      "paths": ["tests/conformance/jit_test.lus", "tests/conformance/opt_test.lus", "tests/conformance/fused_test.lus"],
+      "labels": ["tests", "jit"],
+      "tests": ["{path}"],
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
       "name": "test-harnesses",
       "paths": ["tests/check/**", "tests/doc/**", "tests/build/**", "tests/embed/**"],
       "labels": ["tests"],
