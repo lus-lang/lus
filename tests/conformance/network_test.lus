@@ -392,9 +392,7 @@ end
 
 local function fetch_sends_a_function_body_with_a_length_as_is_test()
     with_server(function(req)
-        return 200, `$(req.headers["content-length"]) $(tostring(req.headers["transfer-encoding"])) $(txt(
-            req.body
-        ))`
+        return 200, `$(req.headers["content-length"]) $(tostring(req.headers["transfer-encoding"])) $(txt(req.body))`
     end, function(base)
         local sent = false
 

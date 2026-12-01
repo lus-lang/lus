@@ -68,9 +68,7 @@ local function no_false_undefined_global_warnings_test(name)
         local flagged = string.match(d.message, "^Undefined global '(.*)'$")
 
         if flagged ~= nil and RUNNER_GLOBALS[flagged] then
-            false_positives[#false_positives + 1] = `$(d.message) (line $(tostring(
-                d.range.start.line + 1
-            )))`
+            false_positives[#false_positives + 1] = `$(d.message) (line $(tostring(d.range.start.line + 1)))`
         end
     end
 

@@ -306,9 +306,7 @@ local function a_chunked_body_of_many_small_chunks_test()
         expected = table.concat(expected)
         local r = exchange(
             sock,
-            `POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n$(table.concat(
-                parts
-            ))0\r\n\r\n`
+            `POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n$(table.concat(parts))0\r\n\r\n`
         )
         assert(r.status == 200 and r.body == "20000")
         assert(seen == expected)
@@ -328,10 +326,7 @@ local function a_large_chunk_that_arrives_in_pieces_test()
         local sock <close> = connect(port)
         local first = string.rep("0123456789abcdef", 20000)
         local second = string.rep("z", 70001)
-        local body = `$(string.format("%x;note=one\r\n", #first))$first\r\n$(string.format(
-            "%X\r\n",
-            #second
-        ))$second\r\n0\r\nX-Trailer: yes\r\n\r\n`
+        local body = `$(string.format("%x;note=one\r\n", #first))$first\r\n$(string.format("%X\r\n", #second))$second\r\n0\r\nX-Trailer: yes\r\n\r\n`
         sock:send("POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n")
         -- The pieces end inside chunk lines, inside data, and between the
         -- two bytes of a line end.

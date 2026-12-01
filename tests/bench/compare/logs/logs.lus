@@ -132,8 +132,5 @@ for i = 1, 5 do
 end
 
 print(
-    `logs $(statuses["200"] or 0) $(statuses["404"] or 0) $(statuses["500"] or 0) $total $nips $(table.concat(
-        top,
-        " "
-    ))`
+    `logs $(statuses["200"] or 0) $(statuses["404"] or 0) $(statuses["500"] or 0) $total $nips $(table.concat(top, " "))`
 )

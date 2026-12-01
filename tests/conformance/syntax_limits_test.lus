@@ -199,10 +199,7 @@ local function many_upvalues(total)
         refs[#refs + 1] = `u$i`
     end
 
-    return `$(table.concat(top, " ")) return function() $(table.concat(mid, " ")) return function() return $(table.concat(
-        refs,
-        "+"
-    )) end end`
+    return `$(table.concat(top, " ")) return function() $(table.concat(mid, " ")) return function() return $(table.concat(refs, "+")) end end`
 end
 
 local function exactly_255_upvalues_compiles_test()

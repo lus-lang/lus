@@ -108,9 +108,7 @@ local function every_conformance_file_formats_idempotently_test(path, name)
         end
 
         error(
-            `Formatter not idempotent for $path at line $diff_line:\n  first:  $(tostring(
-                exp_lines[diff_line]
-            ))\n  second: $(got_lines[diff_line])`
+            `Formatter not idempotent for $path at line $diff_line:\n  first:  $(tostring(exp_lines[diff_line]))\n  second: $(got_lines[diff_line])`
         )
     end
 end

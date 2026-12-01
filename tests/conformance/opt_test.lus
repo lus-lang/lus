@@ -3002,9 +3002,7 @@ local function a_callee_in_other_code_leaves_with_its_callers_complete_test()
                 if info.func == inner or info.func == outer then
                     local _, n = debug.getlocal(level, 1)
                     local name, mine = debug.getlocal(level, 3)
-                    seen[#seen + 1] = `$((info.func == inner and "i" or "o"))$n:$(tostring(
-                        name == "mine" and mine or "-"
-                    ))`
+                    seen[#seen + 1] = `$((info.func == inner and "i" or "o"))$n:$(tostring(name == "mine" and mine or "-"))`
                 end
 
                 level = level + 1

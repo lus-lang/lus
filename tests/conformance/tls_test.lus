@@ -74,27 +74,19 @@ local function make_certs()
         writefile(`$dir/$name.ext`, ext)
         assert(
             run(
-                `openssl req -new -key $(p(name .. ".key")) -subj "/CN=$cn" -config $(p("req.cnf")) -out $(p(
-                    name .. ".csr"
-                ))`
+                `openssl req -new -key $(p(name .. ".key")) -subj "/CN=$cn" -config $(p("req.cnf")) -out $(p(name .. ".csr"))`
             )
         )
         local ok, out = run(
-            `openssl x509 -req -in $(p(name .. ".csr")) -CA $(p("ca.pem")) -CAkey $(p("ca.key")) -CAcreateserial -sha256 -days 2 -extfile $(p(
-                name .. ".ext"
-            )) -out $(p(name .. ".pem"))`
+            `openssl x509 -req -in $(p(name .. ".csr")) -CA $(p("ca.pem")) -CAkey $(p("ca.key")) -CAcreateserial -sha256 -days 2 -extfile $(p(name .. ".ext")) -out $(p(name .. ".pem"))`
         )
         assert(ok, out)
     end
 
     key("ca")
     local ok, out = run(
-        `openssl req -x509 -new -key $(p("ca.key")) -subj "/CN=Lus Test CA" -sha256 -days 2 -config $(p(
-            "req.cnf"
-        )) `
-            .. `-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -out $(p(
-                "ca.pem"
-            ))`
+        `openssl req -x509 -new -key $(p("ca.key")) -subj "/CN=Lus Test CA" -sha256 -days 2 -config $(p("req.cnf")) `
+            .. `-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -out $(p("ca.pem"))`
     )
     assert(ok, out)
     issue(

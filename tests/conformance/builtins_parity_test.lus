@@ -474,18 +474,14 @@ local function run_pair(fastf, slowf, nargs, case, name)
 
     if okf ~= oks then
         error(
-            `$label: fast ok=$(tostring(okf)) slow ok=$(tostring(oks)) fast result=$(tostring(rf)) slow result=$(tostring(
-                rs
-            ))`
+            `$label: fast ok=$(tostring(okf)) slow ok=$(tostring(oks)) fast result=$(tostring(rf)) slow result=$(tostring(rs))`
         )
     end
 
     if okf then
         if not deep_same(rf, rs) then
             error(
-                `$label: fast=$(tostring(rf)) ($(tostring(math.type(rf)))) slow=$(tostring(rs)) ($(tostring(
-                    math.type(rs)
-                )))`
+                `$label: fast=$(tostring(rf)) ($(tostring(math.type(rf)))) slow=$(tostring(rs)) ($(tostring(math.type(rs))))`
             )
         end
     else

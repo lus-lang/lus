@@ -2285,10 +2285,7 @@ local function wide_where(src, count)
 
     local f = assert(
         load(
-            `local src = ... local out = {} for row in query(@src as r where $(table.concat(
-                parts,
-                " and "
-            )) select r.n order by r.n) do out[#out + 1] = row.n end return out`
+            `local src = ... local out = {} for row in query(@src as r where $(table.concat(parts, " and ")) select r.n order by r.n) do out[#out + 1] = row.n end return out`
         )
     )
     return f(src)

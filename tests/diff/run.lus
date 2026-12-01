@@ -202,10 +202,7 @@ local function one(seed)
     if f.kind == "crash" then
         summary = `$(f.config): $(f.what)`
     else
-        summary = `$(f.ref) vs $(f.config) at line $(f.what.line): $(f.what.want:sub(1, 120)) / $(f.what.got:sub(
-            1,
-            120
-        ))`
+        summary = `$(f.ref) vs $(f.config) at line $(f.what.line): $(f.what.want:sub(1, 120)) / $(f.what.got:sub(1, 120))`
     end
 
     print(`seed $seed: $(f.kind) $summary$(fresh and "" or " (seen)")`)

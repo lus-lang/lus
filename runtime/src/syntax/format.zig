@@ -1277,7 +1277,11 @@ const Formatter = struct {
                     try f.putc('$');
                     try f.put(e.kind.name.text);
                 } else {
+                    // The expression of a hole stays on one line, so a
+                    // long string never breaks inside `$(...)`.
                     try f.put("$(");
+                    f.flat += 1;
+                    defer f.flat -= 1;
                     try f.expr(e);
                     try f.putc(')');
                 }
@@ -1836,6 +1840,11 @@ fn expectStrict(src: []const u8, want: []const u8) !void {
     defer arena_state.deinit();
     const res = try format(testing.allocator, arena_state.allocator(), src, .{ .strict = true });
     try testing.expectEqualStrings(want, res.ok);
+}
+
+test "format never breaks the expression of an interpolation hole" {
+    const line = "x = `$(quote(base .. \".d\")) and a long tail that pushes the line past one hundred columns $(quote(lus)) $(a or b)`\n";
+    try expectStrict(line, line);
 }
 
 test "format the strict style" {

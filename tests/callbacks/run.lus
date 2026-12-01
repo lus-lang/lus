@@ -62,9 +62,7 @@ for seed = start, start + count - 1 do
         f:close()
 
         for _, mode in ipairs(MODES) do
-            local cmd = `LUS_JIT=$mode perl -e 'alarm $seconds; exec @ARGV' $(quote(rt.path)) $(quote(
-                file
-            )) 2>&1`
+            local cmd = `LUS_JIT=$mode perl -e 'alarm $seconds; exec @ARGV' $(quote(rt.path)) $(quote(file)) 2>&1`
             local p = assert(io.popen(cmd, "r"))
             local text = p:read("a")
             p:close()
