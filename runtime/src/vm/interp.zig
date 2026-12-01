@@ -1167,13 +1167,21 @@ pub fn run(l: *Thread, stop: usize, comptime mode: Mode, step_ins: u32) (Error |
                 }
                 c.refresh(l, mode);
                 const n = l.top - func;
-                if (!hooked and n <= 1 and leanReturn(l, c, stop)) {
+                // A native may have set or cleared the hooks. The return
+                // then takes the general path, and the caller continues
+                // in the loop that matches them.
+                const switched = (l.hook_mask != 0) != hooked;
+                if (!hooked and !switched and n <= 1 and leanReturn(l, c, stop)) {
                     c = fast.finishLean(l, c, func, n);
                     pc = c.fr.pc;
                     try tierReturn(l, &c, pc);
                     continue :sw try fetch(l, &c, &pc, &ins, hooked);
                 }
                 if (try doReturn(l, &c, &pc, func, n, stop)) return finished(mode);
+                if (switched) {
+                    c.fr.pc = pc;
+                    return error.SwitchLoop;
+                }
                 try tierReturn(l, &c, pc);
                 continue :sw try fetch(l, &c, &pc, &ins, hooked);
             }

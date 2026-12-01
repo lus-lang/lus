@@ -1178,6 +1178,26 @@ local function a_hook_set_during_a_return_test()
     debug.sethook()
     armed = false
     assert(lines >= 3, lines)
+    -- A native called in tail position sets the hook the same way, in
+    -- the interpreter as in native code.
+    lines = 0
+
+    local function sets_lines(h)
+        return debug.sethook(h, "l")
+    end
+
+    local function works_after_sets(h)
+        sets_lines(h)
+        local v = 1
+        v = v + 1
+        return v
+    end
+
+    hot(works_after_sets)
+    watched = works_after_sets
+    assert(works_after_sets(count_lines) == 2)
+    debug.sethook()
+    assert(lines >= 3, lines)
 end
 
 local function collection_test()
