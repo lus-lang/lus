@@ -2003,6 +2003,12 @@ const Rewrite = struct {
         if (e.kind != .call) return;
         const c = e.kind.call;
         if (c.callee.kind != .name or !std.mem.eql(u8, c.callee.kind.name.text, "assert")) return;
+        // A local or a parameter named `assert` is a function of the test
+        // file, which the call reaches as written.
+        if (rw.res.refAt(@intCast(c.callee.span.start))) |ref| if (ref.binding) |b| switch (b.kind) {
+            .global, .global_star => {},
+            else => return,
+        };
         if (c.args.len < 1) return;
         const subject = c.args[0];
         const text = rw.src[subject.span.start..@min(subject.span.end, rw.src.len)];

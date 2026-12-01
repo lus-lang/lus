@@ -351,6 +351,21 @@ end
 -- Group: assert.
 -- ============================================================
 
+-- The test runner reports the operands of a failed `assert`. A local
+-- or a parameter with that name is another function, which a call
+-- reaches with the arguments as written.
+local function calls_its_assert(assert)
+    return assert(1 == 2, "second")
+end
+
+local function a_parameter_named_assert_is_called_as_written_test()
+    local got = table.pack(calls_its_assert(function(...)
+        return select("#", ...), ...
+    end))
+
+    assert(got[1] == 2 and got[2] == false and got[3] == "second", tostring(got[1]))
+end
+
 local function assert_with_no_message_uses_the_default_wording_test()
     local ok, err = catch raw_assert(false)
     assert(not ok)
