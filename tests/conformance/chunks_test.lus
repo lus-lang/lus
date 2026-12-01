@@ -345,3 +345,32 @@ local function a_shortened_or_lengthened_query_plan_raises_an_error_test()
 
     assert(corrupt > 0)
 end
+
+-- A function of five parameters stores its count of parameters, its
+-- vararg flag, and the size of its frame in three bytes in a row. With
+-- a frame of one register, the code names registers outside the frame.
+local function a_register_outside_the_frame_is_an_error_test()
+    if not has_bytecode then
+        skip(needs_bytecode)
+    end
+
+    local v = string.dump(function(_a, _b, _c, _d, e)
+        return e
+    end, true)
+
+    local shrunk = 0
+
+    for i = header, #v - 3 do
+        local frame = vector.get(v, i + 2)
+
+        if vector.get(v, i) == 5 and vector.get(v, i + 1) == 0 and frame >= 5 and frame <= 8 then
+            local w = vector.clone(v)
+            vector.set(w, i + 2, 1)
+            local g, err = load(w, "=t", "b")
+            assert(g == nil and binary_error(err), err)
+            shrunk = shrunk + 1
+        end
+    end
+
+    assert(shrunk > 0)
+end

@@ -271,12 +271,18 @@ pub fn undump(g: *Global, src: []const u8, chunkname: []const u8) UndumpError!*P
     return p;
 }
 
+/// The deepest nesting of functions that a chunk may hold. The parser
+/// stops at 200 levels of syntax, so the compiler writes no more.
+const max_nesting = 256;
+
 const Reader = struct {
     g: *Global,
     src: []const u8,
     pos: usize = 0,
     default_source: ?*String = null,
     version: u8 = format_version,
+    /// How many functions enclose the one being read.
+    depth: u32 = 0,
 
     fn byte(r: *Reader) !u8 {
         if (r.pos >= r.src.len) return error.Malformed;
@@ -304,6 +310,10 @@ const Reader = struct {
         if (n > r.src.len) return error.Malformed;
         return @intCast(n);
     }
+    /// An unsigned number that a 32-bit field holds.
+    fn int32(r: *Reader) !u32 {
+        return std.math.cast(u32, try r.uint()) orelse error.Malformed;
+    }
     fn fixed(r: *Reader, comptime T: type) !T {
         const b = try r.take(@sizeOf(T));
         return @bitCast(std.mem.readInt(@Int(.unsigned, @bitSizeOf(T)), b[0..@sizeOf(T)], .little));
@@ -319,14 +329,18 @@ const Reader = struct {
     }
 
     fn proto(r: *Reader) UndumpError!*Proto {
+        // Each nested function reads inside the call of its parent.
+        if (r.depth >= max_nesting) return error.Malformed;
+        r.depth += 1;
+        defer r.depth -= 1;
         const g = r.g;
         const gpa = g.gpa;
         const p = try vm.gc.alloc(g, Proto, .proto, @sizeOf(Proto));
         p.* = .{ .hdr = p.hdr };
         p.source = (try r.str()) orelse r.default_source;
         p.name = try r.str();
-        p.line_defined = @intCast(try r.uint());
-        p.last_line_defined = @intCast(try r.uint());
+        p.line_defined = try r.int32();
+        p.last_line_defined = try r.int32();
         p.num_params = try r.byte();
         p.is_vararg = try r.byte() != 0;
         p.call.plain = !p.is_vararg;
@@ -360,9 +374,9 @@ const Reader = struct {
         const nh = try r.len();
         p.handlers = try gpa.alloc(object.Handler, nh);
         for (p.handlers) |*h| h.* = .{
-            .start_pc = @intCast(try r.uint()),
-            .end_pc = @intCast(try r.uint()),
-            .handler_pc = @intCast(try r.uint()),
+            .start_pc = try r.int32(),
+            .end_pc = try r.int32(),
+            .handler_pc = try r.int32(),
             .level = try r.byte(),
             .dest = try r.byte(),
             .has_handler = r.version >= 7 and try r.byte() != 0,
@@ -373,15 +387,15 @@ const Reader = struct {
         for (p.lines) |*ln| {
             const z = try r.uint();
             const d: i64 = @bitCast((z >> 1) ^ (0 -% (z & 1)));
-            prev += d;
+            prev +|= d;
             ln.* = @intCast(std.math.clamp(prev, 0, std.math.maxInt(u32)));
         }
         const nlv = try r.len();
         p.locvars = try gpa.alloc(object.LocVar, nlv);
         for (p.locvars) |*lv| lv.* = .{
             .name = (try r.str()) orelse return error.Malformed,
-            .start_pc = @intCast(try r.uint()),
-            .end_pc = @intCast(try r.uint()),
+            .start_pc = try r.int32(),
+            .end_pc = try r.int32(),
             .reg = try r.byte(),
         };
         try verify(p);
@@ -455,7 +469,9 @@ const Reader = struct {
             const count = try r.len();
             var i: usize = 0;
             while (i < count) : (i += 1) {
-                const k = try r.graphValue(tables);
+                // A key gets the one form that every number equal to it
+                // has, as a store into a table gives it.
+                const k = vm.numeric.normalizeKey(g.main_thread, try r.graphValue(tables)) catch return error.OutOfMemory;
                 const v = try r.graphValue(tables);
                 if (k.isNil() or (k.tag == .float and std.math.isNan(k.asFloat()))) return error.Malformed;
                 vm.table.set(g.gpa, t, k, v) catch |e| switch (e) {
@@ -481,25 +497,141 @@ const Reader = struct {
     }
 };
 
+/// The operand checks of `verify` against one prototype.
+const Check = struct {
+    p: *Proto,
+
+    /// The register `r` is inside the frame.
+    fn reg(ck: Check, r: u32) error{Malformed}!void {
+        if (r >= ck.p.max_stack) return error.Malformed;
+    }
+    fn regs(ck: Check, rs: []const u8) error{Malformed}!void {
+        for (rs) |r| try ck.reg(r);
+    }
+    /// The `n` registers from `first` are inside the frame. A range of
+    /// no registers may start at the end of the frame.
+    fn range(ck: Check, first: u32, n: u32) error{Malformed}!void {
+        if (first + n > ck.p.max_stack) return error.Malformed;
+    }
+    fn constant(ck: Check, k: u32) error{Malformed}!void {
+        if (k >= ck.p.constants.len) return error.Malformed;
+    }
+    /// The constant `k` is a string, as the name of a field is.
+    fn name(ck: Check, k: u32) error{Malformed}!void {
+        try ck.constant(k);
+        if (ck.p.constants[k].tag != .string) return error.Malformed;
+    }
+    fn upval(ck: Check, u: u32) error{Malformed}!void {
+        if (u >= ck.p.upvals.len) return error.Malformed;
+    }
+};
+
 /// Rejects structurally broken prototypes: unknown opcodes, jumps and
 /// handlers outside the code, a function whose last instruction falls
-/// off its end, and the constant operand of `loadk` or the prototype
-/// operand of `closure` outside its table. Register operands and the
-/// other constant operands are not checked. A binary chunk remains
-/// trusted input, which only a host grants the permission to load, so
-/// this guards against corruption and not against a crafted chunk.
+/// off its end, and an operand that names a register outside the frame,
+/// a constant, an upvalue, or a prototype outside its table, or a field
+/// name that is no string. The types of the values in the registers are
+/// unchecked. A binary chunk remains trusted input, which only a host
+/// grants the permission to load, so this guards against corruption and
+/// leaves a crafted chunk to that permission.
 fn verify(p: *Proto) error{Malformed}!void {
     const opc = @import("opcodes.zig");
     if (p.code.len == 0) return error.Malformed;
     if (p.lines.len != 0 and p.lines.len != p.code.len) return error.Malformed;
-    for (p.code) |ins| {
+    const ck: Check = .{ .p = p };
+    for (p.code, 0..) |ins, i| {
         if (!opc.isCode(@truncate(ins))) return error.Malformed;
+        const a = opc.a(ins);
+        const b = opc.b(ins);
+        const c = opc.c(ins);
         switch (opc.op(ins)) {
-            .loadk => if (opc.bx(ins) >= p.constants.len) return error.Malformed,
-            .closure => if (opc.bx(ins) >= p.protos.len) return error.Malformed,
-            else => {},
+            .move, .unm, .not, .len, .bnot, .addi, .getindex, .eq, .lt, .le, .testset, .getctx, .setctx => try ck.regs(&.{ a, b }),
+            .loadk, .newenum, .query => {
+                try ck.reg(a);
+                try ck.constant(opc.bx(ins));
+            },
+            .loadi, .loadf, .loadfalse, .loadtrue, .newtable, .lti, .lei, .gti, .gei, .test_, .testnil, .ret1, .varargtab, .tbc, .catchcheck => try ck.reg(a),
+            .loadnil => try ck.range(a, @as(u32, b) + 1),
+            .getupval, .setupval => {
+                try ck.reg(a);
+                try ck.upval(b);
+            },
+            .gettabup => {
+                try ck.reg(a);
+                try ck.upval(b);
+                try ck.name(c);
+            },
+            .settabup, .globaldef => {
+                try ck.upval(a);
+                try ck.name(b);
+                try ck.reg(c);
+            },
+            .gettable, .settable, .add, .sub, .mul, .div, .mod, .pow, .idiv, .band, .bor, .bxor, .shl, .shr => try ck.regs(&.{ a, b, c }),
+            .getfield => {
+                try ck.regs(&.{ a, b });
+                try ck.name(c);
+            },
+            .setfield, .globaldefr => {
+                try ck.regs(&.{ a, c });
+                try ck.name(b);
+            },
+            .setindex => try ck.regs(&.{ a, c }),
+            .self => {
+                try ck.range(a, 2);
+                try ck.reg(b);
+                try ck.name(c);
+            },
+            .addk, .subk, .mulk, .divk, .modk, .powk, .idivk => {
+                try ck.regs(&.{ a, b });
+                try ck.constant(c);
+            },
+            .concat, .interp => try ck.range(a, @max(b, 1)),
+            .eqk => {
+                try ck.reg(a);
+                try ck.constant(b);
+            },
+            // A count of zero stands for the values up to the top of the
+            // stack, which the instruction before left there.
+            .call => {
+                try ck.range(a, @max(b, 1));
+                if (c > 1) try ck.range(a, c - 1);
+            },
+            .tailcall => try ck.range(a, @max(b, 1)),
+            .ret => try ck.range(a, if (b > 1) b - 1 else 0),
+            .vararg => try ck.range(a, if (c > 1) c - 1 else 0),
+            .forprep, .forloop, .tforprep => try ck.range(a, 4),
+            .tforcall => try ck.range(a, @max(7, 4 + @as(u32, c))),
+            .tforloop => try ck.range(a, 5),
+            .setlist => {
+                try ck.range(a, @as(u32, b) + 1);
+                if (i + 1 >= p.code.len or opc.op(p.code[i + 1]) != .extraarg) return error.Malformed;
+            },
+            .closure => {
+                try ck.reg(a);
+                if (opc.bx(ins) >= p.protos.len) return error.Malformed;
+            },
+            .close, .settop => try ck.range(a, 0),
+            .moverange => {
+                try ck.range(a, 0);
+                try ck.range(b, 0);
+            },
+            .slice => {
+                try ck.reg(a);
+                try ck.range(b, 3);
+            },
+            // The operand of the `setlist` before it, which skips it.
+            .extraarg => if (i == 0 or opc.op(p.code[i - 1]) != .setlist) return error.Malformed,
+            .jmp, .ret0, .varargprep => {},
         }
     }
+    // A closure takes each upvalue from a register or from an upvalue of
+    // the function that creates it.
+    for (p.protos) |q| {
+        for (q.upvals) |u| {
+            if (u.in_stack) try ck.reg(u.index) else try ck.upval(u.index);
+        }
+    }
+    if (p.num_params > p.max_stack) return error.Malformed;
     // A fused instruction is followed by its second instruction.
     for (p.code, 0..) |ins, i| {
         if (opc.fusedWith(opc.code(ins))) |second| {
