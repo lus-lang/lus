@@ -296,6 +296,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: rewrite
+      - name: Allow symbolic links
+        if: runner.os == 'Windows'
+        # Zig unpacks the tarball of zstd, which holds symbolic links, when
+        # its cache is cold. Windows lets a process without the privilege
+        # create a symbolic link only in developer mode.
+        run: reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: ${{ env.ZIG_VERSION }}
