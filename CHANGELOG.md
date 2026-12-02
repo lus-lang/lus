@@ -94,9 +94,9 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
 - Added `vector.fromstring`, `vector.tostring`, `vector.get`, `vector.set`, `vector.find`, and `vector.copy`.
   - [`vector.fromstring`](/manual/text#strings-to-bytes-and-back): Returns a vector that holds the bytes of a string.
   - [`vector.tostring`](/manual/text#strings-to-bytes-and-back): Decodes a range of bytes as text, strictly or with replacement characters.
-  - [`vector.get`](/manual/text#single-bytes): Returns the byte at an offset.
-  - [`vector.set`](/manual/text#single-bytes): Stores a byte at an offset.
-  - [`vector.find`](/manual/api#vector.find): Returns the offset of the first occurrence of a byte sequence.
+  - [`vector.get`](/manual/text#single-bytes): Returns the byte at a position.
+  - [`vector.set`](/manual/text#single-bytes): Stores a byte at a position.
+  - [`vector.find`](/manual/api#vector.find): Returns the positions of the first and the last byte of the first occurrence of a byte sequence.
   - [`vector.copy`](/manual/api#vector.copy): Copies bytes from one vector into another.
 - Added the [`vector.archive.zip` and `vector.archive.tar`](/manual/text#archives) libraries, which read and write ZIP and tar archives.
   - `list`: Returns the entries of an archive.
@@ -112,6 +112,7 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
 - Changed strings to hold [text indexed by character](/manual/text#strings), so `#s`, `string.sub`, slices, and the pattern functions count characters, `string.byte` returns code points, and `string.char` takes code points.
 - Changed the standard library to [return raw bytes as vectors](/manual/text#bytes-in-the-standard-library), which applies to `string.pack`, `string.dump`, the `vector.archive` compressors, binary file reads, socket receives, and the body that `network.fetch` returns.
 - Changed `load` to accept a vector from `string.dump` as a [compiled chunk](/manual/text#compiled-chunks).
+- Changed the positions that the [`vector` functions](/manual/text#vectors) take and return to count from 1, as the positions of strings and lists do. `vector.pack`, `vector.unpack`, and `vector.unpackmany` start at position 1. `vector.tostring(v, i, j)` includes the byte at `j`, as the slice `v[i, j]` does. The errors for invalid UTF-8 in a vector, a text-mode read, and a SQLite `TEXT` column give the position of the byte.
 - Changed files opened in [text mode](/manual/text#files) to raise an error for a read of bytes that are not valid UTF-8, unless the `{ lossy = true }` option of `io.open` replaces them with U+FFFD.
 - Changed the interpolation of a vector to raise an error that names [`vector.tostring`](/manual/text#strings-to-bytes-and-back).
 - Changed the operations of TCP and UDP sockets, `network.fetch`, and `worker.receive` into [suspension points](/manual/concurrency#suspension-points), which let the detached coroutines run while their caller waits.
@@ -227,6 +228,7 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
 - Added signature and digest checks to [`lus version install`](/manual/releases#downloads), which verifies the Ed25519 signature of the release index and the SHA-256 digest of each archive.
 - Added [build provenance attestations](/manual/releases#checking-download-integrity) to every file of a release, which `gh attestation verify` checks.
 - Added [code signatures](/manual/releases#code-signatures) to the release binaries, a notarized Developer ID signature on macOS and an Authenticode signature on Windows.
+- Changed [`debug.traceback`](/manual/api#debug.traceback) to need the [`debug` permission](/manual/permissions#permission-names), like the other functions that read the call stack, so `catch[debug.traceback]` needs it too.
 - Changed TCP [line and all-data receives](/manual/network#receiving-from-a-tcp-socket) to stop at a limit, by default 1 MiB for a line and 64 MiB for all data, which the `max_bytes` argument sets.
 
 ### Website

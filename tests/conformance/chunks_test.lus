@@ -126,7 +126,7 @@ local function bit_flips_never_crash_the_loader_test()
     for _, f in ipairs(samples) do
         local v = string.dump(f)
 
-        for i = 0, #v - 1 do
+        for i = 1, #v do
             for _, bit in ipairs{ 1, 2, 4, 16, 128 } do
                 local w = vector.clone(v)
                 vector.set(w, i, vector.get(w, i) ~ bit)
@@ -169,7 +169,7 @@ local function an_overlong_count_is_an_error_test()
     local w = prefix(string.dump(sample_enum), header)
     vector.resize(w, header + 12)
 
-    for i = header, header + 11 do
+    for i = header + 1, header + 12 do
         vector.set(w, i, 0xff)
     end
 
@@ -186,12 +186,12 @@ local function an_unknown_version_or_size_is_an_error_test()
 
     for _, version in ipairs{ 0, 3, 8, 255 } do
         local w = vector.clone(v)
-        vector.set(w, 4, version)
+        vector.set(w, 5, version)
         local g, err = load(w, "=t", "b")
         assert(g == nil and binary_error(err), err)
     end
 
-    for i = 5, 7 do
+    for i = 6, 8 do
         local w = vector.clone(v)
         vector.set(w, i, 3)
         local g, err = load(w, "=t", "b")
@@ -221,7 +221,7 @@ local function query_maker(t, lim)
 end
 
 local function plan_bounds(v)
-    for i = 0, #v - 3 do
+    for i = 1, #v - 2 do
         if vector.get(v, i) == 81 and vector.get(v, i + 1) == 49 and vector.get(v, i + 2) == 32 then
             -- The length before the string counts one more than its bytes.
             local len = vector.get(v, i - 1) - 1
@@ -308,19 +308,14 @@ local function a_shortened_or_lengthened_query_plan_raises_an_error_test()
     local function rebuild(newlen, fill)
         local w = vector.create(#v - len + newlen)
 
-        for i = 0, start - 2 do
-            vector.set(w, i, vector.get(v, i))
-        end
-
+        vector.copy(w, 1, v, 1, start - 2)
         vector.set(w, start - 1, newlen + 1)
 
         for i = 0, newlen - 1 do
             vector.set(w, start + i, i < len and vector.get(v, start + i) or fill)
         end
 
-        for i = start + len, #v - 1 do
-            vector.set(w, i - len + newlen, vector.get(v, i))
-        end
+        vector.copy(w, start + newlen, v, start + len)
 
         return w
     end
@@ -360,7 +355,7 @@ local function a_register_outside_the_frame_is_an_error_test()
 
     local shrunk = 0
 
-    for i = header, #v - 3 do
+    for i = header + 1, #v - 2 do
         local frame = vector.get(v, i + 2)
 
         if vector.get(v, i) == 5 and vector.get(v, i + 1) == 0 and frame >= 5 and frame <= 8 then

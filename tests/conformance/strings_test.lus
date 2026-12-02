@@ -208,11 +208,11 @@ local function string_pack_endianness_test()
     -- little endian
     local packed = string.pack("<i4", 0x01020304)
     -- string.pack returns a vector (spec/design/strings.md), so bytes are read with vector.get.
-    assert(vector.get(packed, 0) == 0x04)  -- least significant first
+    assert(vector.get(packed, 1) == 0x04)  -- least significant first
 
     -- big endian
     packed = string.pack(">i4", 0x01020304)
-    assert(vector.get(packed, 0) == 0x01)  -- most significant first
+    assert(vector.get(packed, 1) == 0x01)  -- most significant first
 
     -- verify unpack handles endianness
     local le = string.pack("<i4", 1000)

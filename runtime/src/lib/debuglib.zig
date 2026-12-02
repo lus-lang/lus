@@ -19,8 +19,8 @@ const String = object.String;
 const Closure = object.Closure;
 const gc = @import("../vm/gc.zig");
 
-/// The functions that reach the state of other functions, the registry,
-/// metatables, hooks, or user values need the `debug` permission, which a
+/// The functions that read the call stack or reach the state of other
+/// functions, the registry, metatables, hooks, or user values need the `debug` permission, which a
 /// program pledges or receives with `-P debug` like any other.
 fn requireDebug(l: *Thread, comptime name: []const u8) Error!void {
     if (@import("../vm/pledge.zig").allowed(l, "debug", null)) return;
@@ -95,6 +95,7 @@ fn threadArg(l: *Thread) struct { *Thread, u32 } {
 }
 
 fn traceback(l: *Thread) Error!u32 {
+    try requireDebug(l, "traceback");
     const ta = threadArg(l);
     const co = ta[0];
     const a = ta[1];

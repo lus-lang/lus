@@ -26,7 +26,7 @@ The following example decompresses data, then decompresses it again with a limit
 ```lus
 local packed = vector.archive.gzip.compress(string.rep("ab", 500))
 local bytes = vector.archive.gzip.decompress(packed)
-print(#bytes, vector.tostring(bytes, 0, 6))  --> 1000  ababab
+print(#bytes, vector.tostring(bytes, 1, 6))  --> 1000  ababab
 print(catch vector.archive.gzip.decompress(packed, 100))
 --> false  ...: decompressed size exceeds limit (100 bytes)
 ```

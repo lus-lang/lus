@@ -78,7 +78,7 @@ print(utf8.codepoint(s, utf8.offset(s, 2)), utf8.char(233))     -- 233  é
 print(#s, s:byte(2), s:byte(3))                                 -- 6  195  169
 ```
 
-A Lus string is text, so every string operation counts characters. A _character_ is one Unicode code point. Bytes have a separate type, the _vector_, which is a resizable buffer of bytes whose offsets start at 0. In Lus, the same code needs no calls to `utf8`.
+A Lus string is text, so every string operation counts characters. A _character_ is one Unicode code point. Bytes have a separate type, the _vector_, which is a resizable buffer of bytes. In Lus, the same code needs no calls to `utf8`.
 
 ```lus
 local s = "héllo"
@@ -86,7 +86,7 @@ print(#s, s:sub(1, 2), s:upper())  --> 5  hé  HéLLO
 print(s:byte(2), string.char(233))  --> 233  é
 
 local bytes = vector.fromstring(s)
-print(#bytes, vector.get(bytes, 1), vector.get(bytes, 2))  --> 6  195  169
+print(#bytes, vector.get(bytes, 2), vector.get(bytes, 3))  --> 6  195  169
 ```
 
 Code can measure, cut, and print any Lus string without first checking that it is valid text, while converting between bytes and text takes an explicit call such as `vector.fromstring`. Lua code that uses strings as text needs no change. The `utf8` library is deprecated but still runs. `lus check` names the string function or operator that replaces each of its calls. Lua code that uses strings as byte arrays must account for the following differences.
@@ -105,7 +105,7 @@ The following example writes a binary record of two integers to a file and reads
 pledge("fs")
 
 local packed = string.pack("<I2I2", 513, 7)
-print(type(packed), #packed, vector.get(packed, 0), vector.get(packed, 1))  --> vector  4  1  2
+print(type(packed), #packed, vector.get(packed, 1), vector.get(packed, 2))  --> vector  4  1  2
 print(string.unpack("<I2I2", packed))  --> 513  7  5
 
 local path = os.tmpname()

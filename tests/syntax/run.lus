@@ -118,7 +118,7 @@ local function raw(...)
     local hex = {}
 
     for i, b in ipairs(bytes) do
-        vector.set(v, i - 1, b)
+        vector.set(v, i, b)
         hex[i] = string.format("%02x", b)
     end
 

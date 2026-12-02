@@ -41,10 +41,10 @@ end
 
 print(is_ascii("hello"), is_ascii("héllo"))  --> true false
 
--- Bytes that are not valid UTF-8 raise an error naming the offset when decoded.
+-- Bytes that are not valid UTF-8 raise an error naming the position when decoded.
 -- The lossy mode replaces each invalid sequence with U+FFFD.
 local bytes = vector.fromstring("caf\u{E9}")
-local truncated = vector.tostring(bytes, 0, 4, "lossy")
+local truncated = vector.tostring(bytes, 1, 4, "lossy")
 print(truncated, #truncated)  --> caf� 4
-local ok, err = catch vector.tostring(bytes, 0, 4)
-print(ok, (err:gsub("^.-:%d+: ", "")))  --> false invalid UTF-8 at byte 3
+local ok, err = catch vector.tostring(bytes, 1, 4)
+print(ok, (err:gsub("^.-:%d+: ", "")))  --> false invalid UTF-8 at byte 4

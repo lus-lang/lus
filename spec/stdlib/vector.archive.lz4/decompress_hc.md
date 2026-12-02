@@ -27,7 +27,7 @@ The following example builds a legacy frame by hand. It holds one block of six b
 
 ```lus
 local v = vector.create(14)
-vector.pack(v, 0, "<I4I4Bc5", 0x184C2102, 6, 0x50, "hello")
+vector.pack(v, 1, "<I4I4Bc5", 0x184C2102, 6, 0x50, "hello")
 print(vector.tostring(vector.archive.lz4.decompress_hc(v)))  --> hello
 print(catch vector.archive.lz4.decompress(v))
 --> false  ...: lz4 decompress failed: ERROR_frameType_unknown

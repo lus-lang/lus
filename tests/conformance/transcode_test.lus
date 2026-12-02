@@ -7,7 +7,7 @@ local function bytes(...)
     local v = vector.create(#list)
 
     for i, b in ipairs(list) do
-        vector.set(v, i - 1, b)
+        vector.set(v, i, b)
     end
 
     return v
@@ -16,7 +16,7 @@ end
 local function dump(v)
     local parts = {}
 
-    for i = 0, #v - 1 do
+    for i = 1, #v do
         parts[#parts + 1] = string.format("%02x", vector.get(v, i))
     end
 
@@ -483,7 +483,7 @@ local function handles_high_iso_8859_1_characters_test()
     local s = vector.create(128)
 
     for i = 128, 255 do
-        vector.set(s, i - 128, i)
+        vector.set(s, i - 127, i)
     end
 
     -- Convert to UTF-8 and back
@@ -604,7 +604,7 @@ local function raw(...)
     local v = vector.create(#list)
 
     for i, b in ipairs(list) do
-        vector.set(v, i - 1, b)
+        vector.set(v, i, b)
     end
 
     return v
@@ -627,6 +627,6 @@ end
 -- Lossy decoding of a vector follows the same rule.
 local function lossy_decoding_replaces_each_maximal_subpart_test()
     local v = raw(0xE2, 0x82, 0x41, 0xF0, 0x9F, 0x98, 0x42, 0xC0, 0xAF)
-    local text = vector.tostring(v, 0, #v, "lossy")
+    local text = vector.tostring(v, 1, #v, "lossy")
     assert(text == "\u{FFFD}A\u{FFFD}B\u{FFFD}\u{FFFD}", text)
 end

@@ -175,7 +175,7 @@ local nonce = crypto.random(12)
 local ct, tag = crypto.encrypt("aes-256-gcm", key, nonce, '{"user":42}')
 print(vector.tostring(crypto.decrypt("aes-256-gcm", key, nonce, ct, tag)))  --> {"user":42}
 
-vector.set(ct, 0, vector.get(ct, 0) ~ 1)
+vector.set(ct, 1, vector.get(ct, 1) ~ 1)
 print(crypto.decrypt("aes-256-gcm", key, nonce, ct, tag))  --> nil
 ```
 

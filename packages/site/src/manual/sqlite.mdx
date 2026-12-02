@@ -334,7 +334,7 @@ The following table shows how SQLite stores a Lus value that fills a parameter a
 
 SQLite has no boolean type, so a stored boolean is read as `1` or `0`. A float that is NaN is stored as `NULL`.
 
-A `TEXT` value that is not valid UTF-8 raises an error when the row is read, with a message that gives the column and the byte offset. Only another program can store such a value, because Lus strings are always valid text. A query that selects `CAST(column AS BLOB)` reads the bytes of the value as a vector.
+A `TEXT` value that is not valid UTF-8 raises an error when the row is read, with a message that gives the column and the position of the first invalid byte. Only another program can store such a value, because Lus strings are always valid text. A query that selects `CAST(column AS BLOB)` reads the bytes of the value as a vector.
 
 The following program stores a string, a vector, a boolean, and a NaN, then reads them back.
 

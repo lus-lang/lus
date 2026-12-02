@@ -45,7 +45,7 @@ local function same_bytes(a, b)
         return false
     end
 
-    for i = 0, #a - 1 do
+    for i = 1, #a do
         if vector.get(a, i) ~= vector.get(b, i) then
             return false
         end
@@ -58,12 +58,10 @@ end
 local function with_trailing(v, extra)
     local out = vector.create(#v + #extra)
 
-    for i = 0, #v - 1 do
-        vector.set(out, i, vector.get(v, i))
-    end
+    vector.copy(out, 1, v)
 
     for i = 1, #extra do
-        vector.set(out, #v + i - 1, extra:byte(i))
+        vector.set(out, #v + i, extra:byte(i))
     end
 
     return out

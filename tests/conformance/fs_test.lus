@@ -582,7 +582,7 @@ local function copies_binary_file_correctly_test()
     local content = vector.create(8)
 
     for i, byte in ipairs({ 0x00, 0x01, 0x02, 0xFF, 0xFE, 0xFD, 0x00, 0x00 }) do
-        vector.set(content, i - 1, byte)
+        vector.set(content, i, byte)
     end
 
     write_file(src, content)

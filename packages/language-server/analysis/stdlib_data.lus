@@ -806,7 +806,7 @@ The following example decrypts a message, then the same message with one bit of 
 local key, nonce = crypto.random(32), crypto.random(12)
 local ct, tag = crypto.encrypt("aes-256-gcm", key, nonce, "attack at dawn")
 print(vector.tostring(crypto.decrypt("aes-256-gcm", key, nonce, ct, tag)))  --> attack at dawn
-vector.set(ct, 0, vector.get(ct, 0) ~ 1)
+vector.set(ct, 1, vector.get(ct, 1) ~ 1)
 print(crypto.decrypt("aes-256-gcm", key, nonce, ct, tag))  --> nil
 ```]],
     kind = "function",
@@ -2860,9 +2860,13 @@ The function returns the message followed by a newline, when there is a message,
 
 If `message` is neither a string, a number, nor `nil`, the function returns it unchanged and builds no traceback, so an error handler can pass any error object through. A non-integer `level` raises `bad argument #2 to 'traceback'`.
 
+The function reads the call stack, so it needs the [`debug` permission](/manual/permissions#permission-names), which a script pledges or receives with `-P debug`. Without it, every call raises `permission "debug" denied for debug.traceback`, including a call as the handler of `catch[debug.traceback]`.
+
 The following example takes a traceback inside a function and prints its first two lines, which do not depend on the file name.
 
 ```lus
+pledge("debug")
+
 local function checkpoint()
     return debug.traceback("checkpoint reached")
 end
@@ -4722,7 +4726,7 @@ Opens the file `filename` in the given `mode` and returns a file handle, or `nil
 
 On success the call returns one file handle. When the operating system refuses to open the file, the call returns three values: `nil`, a message of the form `"PATH: REASON"` such as `"missing.txt: No such file or directory"`, and the number `2`, which the runtime returns for every reason. A mode that reads, which is `"r"` or any mode with `"+"`, requires `fs:read` for `filename`, and a mode that writes, which is `"w"`, `"a"`, or any mode with `"+"`, requires `fs:write`. A missing permission raises an error.
 
-A file opened in text mode reads strings and validates them as UTF-8. A read that meets an invalid sequence raises an error that names its byte offset, and `lossy` set to `true` replaces each invalid sequence with U+FFFD instead. A file opened in binary mode reads vectors of raw bytes. Writing accepts strings, numbers, and vectors in either mode.
+A file opened in text mode reads strings and validates them as UTF-8. A read that meets an invalid sequence raises an error that names the position of its first byte, and `lossy` set to `true` replaces each invalid sequence with U+FFFD instead. A file opened in binary mode reads vectors of raw bytes. Writing accepts strings, numbers, and vectors in either mode.
 
 The following example writes a temporary file, reads it back, and shows the result of opening a missing file.
 
@@ -9524,7 +9528,7 @@ An integer that does not fit in its size raises `integer overflow`. A value with
 local v = string.pack("<i4d", 7, 0.5)
 print(type(v), #v)  --> vector  12
 print(string.unpack("<i4d", v))  --> 7  0.5  13
-print(vector.get(string.pack(">I2", 258), 0))  --> 1
+print(vector.get(string.pack(">I2", 258), 1))  --> 1
 print(#string.pack("s1", "é"))  --> 3
 ```
 
@@ -9945,7 +9949,7 @@ print(string.unpack("<i2", v, -2))  --> 2  5
 print(string.unpack("z", "hé\0rest"))  --> hé  5
 ```
 
-Positions count bytes, so a string argument with characters outside ASCII has more positions than characters. [`vector.unpack`](/manual/api#vector.unpack) reads the same formats with 0-based offsets, and [`string.packsize`](/manual/api#string.packsize) gives the size of a fixed format.]],
+Positions count bytes, so a string argument with characters outside ASCII has more positions than characters. [`vector.unpack`](/manual/api#vector.unpack) reads the same formats from a vector, and [`string.packsize`](/manual/api#string.packsize) gives the size of a fixed format.]],
     kind = "function",
     module = "string",
     name = "string.unpack",
@@ -13047,7 +13051,7 @@ The following example decompresses data, then decompresses it again with a limit
 ```lus
 local packed = vector.archive.brotli.compress(string.rep("ab", 500))
 local bytes = vector.archive.brotli.decompress(packed)
-print(#bytes, vector.tostring(bytes, 0, 6))  --> 1000  ababab
+print(#bytes, vector.tostring(bytes, 1, 6))  --> 1000  ababab
 print(catch vector.archive.brotli.decompress(packed, 100))
 --> false  ...: decompressed size exceeds limit (100 bytes)
 ```
@@ -13155,7 +13159,7 @@ The following example decompresses data, then decompresses it again with a limit
 ```lus
 local packed = vector.archive.deflate.compress(string.rep("ab", 500))
 local bytes = vector.archive.deflate.decompress(packed)
-print(#bytes, vector.tostring(bytes, 0, 6))  --> 1000  ababab
+print(#bytes, vector.tostring(bytes, 1, 6))  --> 1000  ababab
 print(catch vector.archive.deflate.decompress(packed, 100))
 --> false  ...: decompressed size exceeds limit (100 bytes)
 ```
@@ -13263,7 +13267,7 @@ The following example decompresses data, then decompresses it again with a limit
 ```lus
 local packed = vector.archive.gzip.compress(string.rep("ab", 500))
 local bytes = vector.archive.gzip.decompress(packed)
-print(#bytes, vector.tostring(bytes, 0, 6))  --> 1000  ababab
+print(#bytes, vector.tostring(bytes, 1, 6))  --> 1000  ababab
 print(catch vector.archive.gzip.decompress(packed, 100))
 --> false  ...: decompressed size exceeds limit (100 bytes)
 ```
@@ -13372,7 +13376,7 @@ The following example decompresses data, then decompresses it again with a limit
 ```lus
 local packed = vector.archive.lz4.compress(string.rep("ab", 500))
 local bytes = vector.archive.lz4.decompress(packed)
-print(#bytes, vector.tostring(bytes, 0, 6))  --> 1000  ababab
+print(#bytes, vector.tostring(bytes, 1, 6))  --> 1000  ababab
 print(catch vector.archive.lz4.decompress(packed, 100))
 --> false  ...: decompressed size exceeds limit (100 bytes)
 ```
@@ -13420,7 +13424,7 @@ The following example builds a legacy frame by hand. It holds one block of six b
 
 ```lus
 local v = vector.create(14)
-vector.pack(v, 0, "<I4I4Bc5", 0x184C2102, 6, 0x50, "hello")
+vector.pack(v, 1, "<I4I4Bc5", 0x184C2102, 6, 0x50, "hello")
 print(vector.tostring(vector.archive.lz4.decompress_hc(v)))  --> hello
 print(catch vector.archive.lz4.decompress(v))
 --> false  ...: lz4 decompress failed: ERROR_frameType_unknown
@@ -13982,7 +13986,7 @@ The following example decompresses data, then decompresses it again with a limit
 ```lus
 local packed = vector.archive.zstd.compress(string.rep("ab", 500))
 local bytes = vector.archive.zstd.decompress(packed)
-print(#bytes, vector.tostring(bytes, 0, 6))  --> 1000  ababab
+print(#bytes, vector.tostring(bytes, 1, 6))  --> 1000  ababab
 print(catch vector.archive.zstd.decompress(packed, 100))
 --> false  ...: decompressed size exceeds limit (100 bytes)
 ```
@@ -14028,7 +14032,7 @@ The following example changes a copy and reads both vectors.
 ```lus
 local v = vector.fromstring("abc")
 local copy = vector.clone(v)
-vector.set(copy, 0, 65)
+vector.set(copy, 1, 65)
 print(vector.tostring(v), vector.tostring(copy))  --> abc  Abc
 print(copy == v, #copy)  --> false  3
 ```
@@ -14059,25 +14063,25 @@ Two vectors are equal only when they are the same object, so a clone never compa
   ["vector.copy"] = {
     children = {},
     description = [[
-Copies `len` bytes of `src`, starting at the zero-based offset `srcoff`, into `dst` at the zero-based offset `dstoff`, and returns no values.
+Copies `len` bytes of `src`, starting at position `srcpos`, into `dst` at position `dstpos`, and returns no values.
 
 - `dst` is the vector written. It keeps its size.
-- `dstoff` is the offset in `dst` where the copy goes.
+- `dstpos` is the position in `dst` where the copy goes. The first byte of a vector is at position 1.
 - `src` is the vector read. It may be `dst` itself.
-- `srcoff` defaults to 0.
-- `len` defaults to the rest of `src` after `srcoff`.
+- `srcpos` is the position in `src` where the copy starts. It defaults to 1.
+- `len` defaults to the rest of `src` from `srcpos`.
 
-The ranges may overlap, and the result is the same as if the bytes went through a temporary copy. The range read must lie inside `src` and the range written inside `dst`. An `srcoff` outside `src` raises `bad argument #4 to 'copy' (offset out of bounds)`. A `len` past the end of `src` raises `bad argument #5 to 'copy' (length out of bounds)`. A range that does not fit in `dst` raises `bad argument #2 to 'copy' (offset out of bounds)`. A read-only `dst` raises `bad argument #1 to 'copy' (vector is read-only)`.
+The ranges may overlap, and the result is the same as if the bytes went through a temporary copy. The range read must lie inside `src` and the range written inside `dst`. An `srcpos` below 1 or more than one past the end of `src` raises `bad argument #4 to 'copy' (position out of bounds)`. A `len` past the end of `src` raises `bad argument #5 to 'copy' (length out of bounds)`. A range that does not fit in `dst` raises `bad argument #2 to 'copy' (position out of bounds)`. A read-only `dst` raises `bad argument #1 to 'copy' (vector is read-only)`.
 
-The following example writes a header into a buffer, then shifts its contents to drop the first two bytes.
+The following example writes a header into a buffer, copies it into the second half, then shifts the contents to drop the first two bytes.
 
 ```lus
 local buf = vector.create(8)
-vector.copy(buf, 0, vector.fromstring("LUS2"))
-vector.copy(buf, 4, buf, 0, 4)
+vector.copy(buf, 1, vector.fromstring("LUS2"))
+vector.copy(buf, 5, buf, 1, 4)
 print(vector.tostring(buf))  --> LUS2LUS2
-vector.copy(buf, 0, buf, 2)
-print(vector.tostring(buf, 0, 6))  --> S2LUS2
+vector.copy(buf, 1, buf, 3)
+print(vector.tostring(buf, 1, 6))  --> S2LUS2
 ```]],
     kind = "function",
     module = "vector",
@@ -14089,7 +14093,7 @@ print(vector.tostring(buf, 0, 6))  --> S2LUS2
         type = "vector",
       },
       {
-        name = "dstoff",
+        name = "dstpos",
         type = "integer",
       },
       {
@@ -14097,7 +14101,7 @@ print(vector.tostring(buf, 0, 6))  --> S2LUS2
         type = "vector",
       },
       {
-        name = "srcoff",
+        name = "srcpos",
         optional = true,
         type = "integer",
       },
@@ -14128,7 +14132,7 @@ The following example creates a vector and reads its size and first byte.
 
 ```lus
 local v = vector.create(1024)
-print(#v, vector.get(v, 0))  --> 1024  0
+print(#v, vector.get(v, 1))  --> 1024  0
 print(#vector.create(0))  --> 0
 ```
 
@@ -14163,31 +14167,31 @@ A vector created with size 0 is valid, and [`vector.resize`](/manual/api#vector.
   ["vector.find"] = {
     children = {},
     description = [[
-Returns the zero-based offset of the first occurrence of the bytes of `pattern` in a vector at or after `init`, or `nil` when there is none.
+Returns the positions of the first and the last byte of the first occurrence of the bytes of `pattern` in a vector at or after `init`, or `nil` when there is none.
 
 - `v` is the vector to search.
 - `pattern` is the byte sequence to find, a vector or a string. A string contributes its WTF-8 bytes.
-- `init` is the zero-based offset where the search starts. It defaults to 0.
+- `init` is the position where the search starts. It defaults to 1, the first byte.
 
-The search is plain, so every byte of `pattern` matches only itself, unlike the patterns of [`string.find`](/manual/api#string.find). Offsets of the `vector` functions count from 0, while a slice `v[i, j]` counts from 1 and includes `j`, as [Slices](/manual/guide#slices) describes. The bytes before a match at offset `k` are therefore the slice `v[1, k]`. An empty `pattern` matches at `init`. An `init` below 0 or past the size of the vector returns `nil`. A `v` that is not a vector raises `bad argument #1 to 'find' (vector expected)`. A `pattern` that is neither a string, a number, nor a vector raises `bad argument #2 to 'find' (string or vector expected, got table)` with its type.
+The search is plain, so every byte of `pattern` matches only itself, unlike the patterns of [`string.find`](/manual/api#string.find). The two positions follow `string.find`, so the match is the slice `v[first, last]`. An empty `pattern` matches at `init` and returns `init` and `init - 1`. An `init` below 1 or more than one past the end of the vector returns `nil`. A `v` that is not a vector raises `bad argument #1 to 'find' (vector expected)`. A `pattern` that is neither a string, a number, nor a vector raises `bad argument #2 to 'find' (string or vector expected, got table)` with its type.
 
 The following example splits a multipart body at its boundary.
 
 ```lus
 local body = vector.fromstring("--x\r\nfirst\r\n--x\r\nsecond\r\n--x--")
 local parts = {}
-local at = vector.find(body, "--x")
+local _, last = vector.find(body, "--x\r\n")
 
-while true do
-    local start = at + 5
-    local next_at = vector.find(body, "\r\n--x", start)
+while last do
+    local first = last + 1
+    local stop, after = vector.find(body, "\r\n--x", first)
 
-    if not next_at then
+    if not stop then
         break
     end
 
-    parts[#parts + 1] = vector.tostring(body, start, next_at)
-    at = next_at + 2
+    parts[#parts + 1] = vector.tostring(body, first, stop - 1)
+    last = after + 2
 end
 
 print(parts[1], parts[2])  --> first  second
@@ -14236,7 +14240,7 @@ The following example converts a string with one character outside ASCII.
 ```lus
 local v = vector.fromstring("héllo")
 print(#("héllo"), #v)  --> 5  6
-print(vector.get(v, 1), vector.get(v, 2))  --> 195  169
+print(vector.get(v, 2), vector.get(v, 3))  --> 195  169
 print(#vector.fromstring(""))  --> 0
 ```
 
@@ -14265,19 +14269,19 @@ print(#vector.fromstring(""))  --> 0
   ["vector.get"] = {
     children = {},
     description = [[
-Returns the byte at a zero-based offset of a vector as an integer from 0 to 255, or `nil` when the offset lies outside the vector.
+Returns the byte at a position of a vector as an integer from 0 to 255, or `nil` when the position lies outside the vector.
 
 - `v` is the vector to read.
-- `offset` is the zero-based position of the byte, an integer.
+- `i` is the position of the byte, an integer. The first byte is at position 1, as the first character of a string and the first item of a list are.
 
-An offset below 0, or at or after the size of the vector, returns `nil`. Offsets of the `vector` functions count from 0, while a slice `v[i, j]` counts from 1 and includes `j`, as [Slices](/manual/guide#slices) describes. `vector.get(v, 0)` therefore reads the byte that the slice `v[1, 1]` holds. A `v` that is not a vector raises `bad argument #1 to 'get' (vector expected)`, and a missing or non-integer `offset` raises `bad argument #2 to 'get'`.
+A position below 1, or past the size of the vector, returns `nil`. `vector.get(v, i)` reads the byte that the slice `v[i, i]` holds. A `v` that is not a vector raises `bad argument #1 to 'get' (vector expected)`, and a missing or non-integer `i` raises `bad argument #2 to 'get'`.
 
 The following example reads bytes inside and outside a vector.
 
 ```lus
 local v = vector.fromstring("AZ")
-print(vector.get(v, 0), vector.get(v, 1))  --> 65  90
-print(vector.get(v, 2), vector.get(v, -1))  --> nil  nil
+print(vector.get(v, 1), vector.get(v, 2))  --> 65  90
+print(vector.get(v, 3), vector.get(v, 0))  --> nil  nil
 ```
 
 [`vector.set`](/manual/api#vector.set) stores a byte, and [`vector.unpack`](/manual/api#vector.unpack) reads several bytes as one value.]],
@@ -14291,7 +14295,7 @@ print(vector.get(v, 2), vector.get(v, -1))  --> nil  nil
         type = "vector",
       },
       {
-        name = "offset",
+        name = "i",
         type = "integer",
       },
     },
@@ -14309,22 +14313,22 @@ print(vector.get(v, 2), vector.get(v, -1))  --> nil  nil
   ["vector.pack"] = {
     children = {},
     description = [[
-Writes values into a vector at an offset, in the binary layout of a format string, and returns the offset just past the last byte written.
+Writes values into a vector at a position, in the binary layout of a format string, and returns the position just past the last byte written.
 
 - `v` is the vector to write into.
-- `offset` is the zero-based position of the first byte to write.
+- `pos` is the position of the first byte to write. The first byte of a vector is at position 1.
 - `fmt` is a format string, with the options of [`string.pack`](/manual/api#string.pack).
 - The remaining arguments are the values that the format consumes, in order.
 
-The function returns one integer, the offset after the written bytes. The vector keeps its size, so the bytes must fit. An offset below 0 or after the end raises `bad argument #2 to 'pack' (offset out of bounds)`, and a write that would pass the end raises `bad argument #2 to 'pack' (pack would exceed vector bounds)`. A missing value or a value that the option cannot hold raises an error for that argument, such as `bad argument #4 to 'pack' (unsigned overflow)`.
+The function returns one integer, the position after the written bytes, so a second call with that position writes next to the first. The vector keeps its size, so the bytes must fit. A `pos` below 1 or more than one past the end raises `bad argument #2 to 'pack' (position out of bounds)`, and a write that would pass the end raises `bad argument #2 to 'pack' (pack would exceed vector bounds)`. A missing value or a value that the option cannot hold raises an error for that argument, such as `bad argument #4 to 'pack' (unsigned overflow)`.
 
 The following example writes three 32-bit little-endian integers and reads one back.
 
 ```lus
 local v = vector.create(12)
-print(vector.pack(v, 0, "<I4I4I4", 1, 2, 3))  --> 12
-print(vector.unpack(v, 4, "<I4"))  --> 2  8
-print(catch vector.pack(v, 10, "<I4", 7))  --> false  ...: bad argument #2 to 'pack' (pack would exceed vector bounds)
+print(vector.pack(v, 1, "<I4I4I4", 1, 2, 3))  --> 13
+print(vector.unpack(v, 5, "<I4"))  --> 2  9
+print(catch vector.pack(v, 11, "<I4", 7))  --> false  ...: bad argument #2 to 'pack' (pack would exceed vector bounds)
 ```
 
 [`vector.resize`](/manual/api#vector.resize) makes room before a write past the end. [`vector.unpack`](/manual/api#vector.unpack) reads values in the same layout.]],
@@ -14338,7 +14342,7 @@ print(catch vector.pack(v, 10, "<I4", 7))  --> false  ...: bad argument #2 to 'p
         type = "vector",
       },
       {
-        name = "offset",
+        name = "pos",
         type = "integer",
       },
       {
@@ -14372,11 +14376,11 @@ The following example grows a vector and then shrinks it.
 
 ```lus
 local v = vector.create(4)
-vector.set(v, 0, 255)
+vector.set(v, 1, 255)
 vector.resize(v, 8)
-print(#v, vector.get(v, 0), vector.get(v, 7))  --> 8  255  0
+print(#v, vector.get(v, 1), vector.get(v, 8))  --> 8  255  0
 vector.resize(v, 1)
-print(#v, vector.get(v, 1))  --> 1  nil
+print(#v, vector.get(v, 2))  --> 1  nil
 ```
 
 Every reference to the vector sees the new size, since the vector changes in place. [`vector.create`](/manual/api#vector.create) makes a new vector of a given size.]],
@@ -14405,24 +14409,22 @@ Every reference to the vector sees the new size, since the vector changes in pla
   ["vector.set"] = {
     children = {},
     description = [[
-Stores a byte at a zero-based offset of a vector and returns no values.
+Stores a byte at a position of a vector and returns no values.
 
 - `v` is the vector to write into.
-- `offset` is the zero-based position of the byte, from 0 to one less than the size of the vector.
+- `i` is the position of the byte, from 1 to the size of the vector.
 - `byte` is the value to store, an integer from 0 to 255.
 
-Offsets of the `vector` functions count from 0, while a slice `v[i, j]` counts from 1 and includes `j`, as [Slices](/manual/guide#slices) describes. `vector.set(v, 0, byte)` therefore writes the byte that the slice `v[1, 1]` copies.
-
-An offset outside the vector raises `bad argument #2 to 'set' (offset out of bounds)`, and a value outside 0 to 255 raises `bad argument #3 to 'set' (byte out of range)`. A missing or non-integer `offset` or `byte` raises a `bad argument` error for that argument, and a `v` that is not a vector raises `bad argument #1 to 'set' (vector expected)`.
+A position outside the vector raises `bad argument #2 to 'set' (position out of bounds)`, and a value outside 0 to 255 raises `bad argument #3 to 'set' (byte out of range)`. A missing or non-integer `i` or `byte` raises a `bad argument` error for that argument, and a `v` that is not a vector raises `bad argument #1 to 'set' (vector expected)`.
 
 The following example writes a byte and then tries a write past the end.
 
 ```lus
 local v = vector.create(4)
-vector.set(v, 0, 255)
-print(vector.get(v, 0))  --> 255
-print(catch vector.set(v, 4, 1))  --> false  ...: bad argument #2 to 'set' (offset out of bounds)
-print(catch vector.set(v, 0, 256))  --> false  ...: bad argument #3 to 'set' (byte out of range)
+vector.set(v, 1, 255)
+print(vector.get(v, 1))  --> 255
+print(catch vector.set(v, 5, 1))  --> false  ...: bad argument #2 to 'set' (position out of bounds)
+print(catch vector.set(v, 1, 256))  --> false  ...: bad argument #3 to 'set' (byte out of range)
 ```
 
 [`vector.resize`](/manual/api#vector.resize) grows a vector before a write past its end, and [`vector.get`](/manual/api#vector.get) reads a byte.]],
@@ -14436,7 +14438,7 @@ print(catch vector.set(v, 0, 256))  --> false  ...: bad argument #3 to 'set' (by
         type = "vector",
       },
       {
-        name = "offset",
+        name = "i",
         type = "integer",
       },
       {
@@ -14501,20 +14503,20 @@ print(vector.size(v))  --> 0
 Decodes a range of bytes of a vector as WTF-8 text and returns the string.
 
 - `v` is the vector to decode.
-- `i` is the zero-based offset of the first byte to decode. It defaults to 0.
-- `j` is the offset just past the last byte to decode. It defaults to the size of the vector.
+- `i` is the position of the first byte to decode. It defaults to 1, the first byte.
+- `j` is the position of the last byte to decode. It defaults to the size of the vector.
 - `mode` is `"strict"` or `"lossy"`. It defaults to `"strict"`.
 
-Both offsets are clamped to the vector, and a range with `j` at or before `i` gives the empty string. Offsets of the `vector` functions count from 0, while a slice `v[i, j]` counts from 1 and includes `j`, as [Slices](/manual/guide#slices) describes. For `j` greater than `i`, `vector.tostring(v, i, j)` therefore decodes the same bytes as `vector.tostring(v[i + 1, j])`. With `mode` set to `"strict"`, input that is not valid WTF-8 raises `invalid UTF-8 at byte N`, where `N` is the offset of the first invalid sequence. With `mode` set to `"lossy"`, each invalid sequence becomes U+FFFD. Any other `mode` raises an error that names it, such as `bad argument #4 to 'tostring' (invalid option 'raw')`, and a `v` that is not a vector raises `bad argument #1 to 'tostring' (vector expected)`.
+Both positions are included and clamped to the vector, as in a slice, so `vector.tostring(v, i, j)` decodes the bytes of `v[i, j]`. A range with `j` before `i` gives the empty string. With `mode` set to `"strict"`, input that is not valid WTF-8 raises `invalid UTF-8 at byte N`, where `N` is the position of the first byte of the invalid sequence. With `mode` set to `"lossy"`, each invalid sequence becomes U+FFFD. Any other `mode` raises an error that names it, such as `bad argument #4 to 'tostring' (invalid option 'raw')`, and a `v` that is not a vector raises `bad argument #1 to 'tostring' (vector expected)`.
 
-The following example decodes a whole vector, a prefix, and a prefix that cuts a character in half.
+The following example decodes a whole vector, its first character, and a range that cuts a character in half.
 
 ```lus
 local v = vector.fromstring("héllo")
 print(vector.tostring(v))  --> héllo
-print(vector.tostring(v, 0, 1))  --> h
-print(vector.tostring(v, 0, 2, "lossy"))  --> h�
-print(catch vector.tostring(v, 0, 2))  --> false  ...: invalid UTF-8 at byte 1
+print(vector.tostring(v, 1, 1))  --> h
+print(vector.tostring(v, 1, 2, "lossy"))  --> h�
+print(catch vector.tostring(v, 1, 2))  --> false  ...: invalid UTF-8 at byte 2
 ```
 
 Lone surrogates are valid WTF-8, so a vector made by [`vector.fromstring`](/manual/api#vector.fromstring) always decodes back to the same string. The decompression functions of `vector.archive` return vectors, and this function turns decompressed text back into a string.]],
@@ -14557,23 +14559,23 @@ Lone surrogates are valid WTF-8, so a vector made by [`vector.fromstring`](/manu
   ["vector.unpack"] = {
     children = {},
     description = [[
-Reads values from a vector at an offset, in the binary layout of a format string, and returns them followed by the offset just past the last byte read.
+Reads values from a vector at a position, in the binary layout of a format string, and returns them followed by the position just past the last byte read.
 
 - `v` is the vector to read.
-- `offset` is the zero-based position of the first byte to read.
+- `pos` is the position of the first byte to read. The first byte of a vector is at position 1.
 - `fmt` is a format string, with the options of [`string.unpack`](/manual/api#string.unpack).
 
-The function returns one value per option of the format, then the offset after the bytes it read. An empty format returns only `offset`. An offset below 0 or after the end raises `bad argument #2 to 'unpack' (offset out of bounds)`, and a read that runs past the end raises `bad argument #2 to 'unpack' (data too short)`. An unknown option raises `invalid format option`.
+The function returns one value per option of the format, then the position after the bytes it read. An empty format returns only `pos`. A `pos` below 1 or more than one past the end raises `bad argument #2 to 'unpack' (position out of bounds)`, and a read that runs past the end raises `bad argument #2 to 'unpack' (data too short)`. An unknown option raises `invalid format option`.
 
 The following example reads a length-prefixed string and then the integer after it.
 
 ```lus
 local v = vector.create(16)
-vector.pack(v, 0, "<s1I4", "hey", 513)
-local text, next = vector.unpack(v, 0, "<s1")
-print(text, next)  --> hey  4
-print(vector.unpack(v, next, "<I4"))  --> 513  8
-print(catch vector.unpack(v, 14, "<I4"))  --> false  ...: bad argument #2 to 'unpack' (data too short)
+vector.pack(v, 1, "<s1I4", "hey", 513)
+local text, next = vector.unpack(v, 1, "<s1")
+print(text, next)  --> hey  5
+print(vector.unpack(v, next, "<I4"))  --> 513  9
+print(catch vector.unpack(v, 15, "<I4"))  --> false  ...: bad argument #2 to 'unpack' (data too short)
 ```
 
 [`vector.pack`](/manual/api#vector.pack) writes values in the same layout, and [`vector.unpackmany`](/manual/api#vector.unpackmany) reads the same format repeatedly.]],
@@ -14587,7 +14589,7 @@ print(catch vector.unpack(v, 14, "<I4"))  --> false  ...: bad argument #2 to 'un
         type = "vector",
       },
       {
-        name = "offset",
+        name = "pos",
         type = "integer",
       },
       {
@@ -14609,35 +14611,35 @@ print(catch vector.unpack(v, 14, "<I4"))  --> false  ...: bad argument #2 to 'un
   ["vector.unpackmany"] = {
     children = {},
     description = [[
-Returns an iterator that reads values from a vector in the layout of a format string, again and again, starting at an offset.
+Returns an iterator that reads values from a vector in the layout of a format string, again and again, starting at a position.
 
 - `v` is the vector to read.
-- `offset` is the zero-based position of the first record.
+- `pos` is the position of the first byte of the first record. The first byte of a vector is at position 1.
 - `fmt` is a format string, with the options of [`string.unpack`](/manual/api#string.unpack). Each call of the iterator reads one record in this format.
 - `count` is the largest number of records to read, an integer of 0 or more. It defaults to 0, which places no limit.
 
-Each call of the iterator returns the values of one record and moves past it. The loop ends when the next offset reaches the end of the vector, or after `count` records. A record that would run past the end raises `unpack falls out of bounds` from the iterator, so a trailing partial record is an error. An offset below 0 or after the end raises `bad argument #2 to 'unpackmany' (offset out of bounds)`, and a negative `count` raises `bad argument #4 to 'unpackmany' (count must be non-negative)`.
+Each call of the iterator returns the values of one record and moves past it. The loop ends when the next record would start past the end of the vector, or after `count` records. A record that would run past the end raises `unpack falls out of bounds` from the iterator, so a trailing partial record is an error. A `pos` below 1 or more than one past the end raises `bad argument #2 to 'unpackmany' (position out of bounds)`, and a negative `count` raises `bad argument #4 to 'unpackmany' (count must be non-negative)`.
 
 The following example reads pairs of 16-bit integers, then the first two values with a count.
 
 ```lus
 local v = vector.create(8)
-vector.pack(v, 0, "<I2I2I2I2", 1, 2, 3, 4)
+vector.pack(v, 1, "<I2I2I2I2", 1, 2, 3, 4)
 
-for a, b in vector.unpackmany(v, 0, "<I2I2") do
+for a, b in vector.unpackmany(v, 1, "<I2I2") do
     print(a, b)
 end
 
 --> 1  2
 --> 3  4
-for n in vector.unpackmany(v, 0, "<I2", 2) do
+for n in vector.unpackmany(v, 1, "<I2", 2) do
     io.write(n, " ")
 end
 
 print()  --> 1 2
 ```
 
-The iterator reads the vector as it is at each call, so a change to the vector during the loop affects later records. [`vector.unpack`](/manual/api#vector.unpack) reads one record and also returns the next offset.]],
+The iterator reads the vector as it is at each call, so a change to the vector during the loop affects later records. [`vector.unpack`](/manual/api#vector.unpack) reads one record and also returns the next position.]],
     kind = "function",
     module = "vector",
     name = "vector.unpackmany",
@@ -14648,7 +14650,7 @@ The iterator reads the vector as it is at each call, so a change to the vector d
         type = "vector",
       },
       {
-        name = "offset",
+        name = "pos",
         type = "integer",
       },
       {

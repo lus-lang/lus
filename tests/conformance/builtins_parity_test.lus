@@ -19,7 +19,7 @@ local function bytes(...)
     local v = vector.create(n)
 
     for i = 1, n do
-        vector.set(v, i - 1, (select(i, ...)))
+        vector.set(v, i, (select(i, ...)))
     end
 
     return v
@@ -1437,13 +1437,13 @@ end
 -- vector.clone content parity
 local function vector_clone_content_parity_test()
     local src = vector.create(4)
-    vector.pack(src, 0, "BBBB", 1, 2, 3, 254)
+    vector.pack(src, 1, "BBBB", 1, 2, 3, 254)
     local cf = fast_vclone(src)
     local cs = s.vclone(src)
     assert(vector.size(cf) == 4)
     assert(vector.size(cs) == 4)
-    local f1, f2, f3, f4 = vector.unpack(cf, 0, "BBBB")
-    local s1, s2, s3, s4 = vector.unpack(cs, 0, "BBBB")
+    local f1, f2, f3, f4 = vector.unpack(cf, 1, "BBBB")
+    local s1, s2, s3, s4 = vector.unpack(cs, 1, "BBBB")
     assert(f1 == s1)
     assert(f2 == s2)
     assert(f3 == s3)
@@ -1462,13 +1462,13 @@ end
 local function vector_resize_parity_and_content_preservation_test()
     local v1 = vector.create(4)
     local v2 = vector.create(4)
-    vector.pack(v1, 0, "BBBB", 9, 8, 7, 6)
-    vector.pack(v2, 0, "BBBB", 9, 8, 7, 6)
+    vector.pack(v1, 1, "BBBB", 9, 8, 7, 6)
+    vector.pack(v2, 1, "BBBB", 9, 8, 7, 6)
     assert(fast_vresize(v1, 8) == s.vresize(v2, 8))
     assert(vector.size(v1) == 8)
     assert(vector.size(v2) == 8)
-    local a1, a2, a3, a4, a5 = vector.unpack(v1, 0, "BBBBB")
-    local b1, b2, b3, b4, b5 = vector.unpack(v2, 0, "BBBBB")
+    local a1, a2, a3, a4, a5 = vector.unpack(v1, 1, "BBBBB")
+    local b1, b2, b3, b4, b5 = vector.unpack(v2, 1, "BBBBB")
     assert(a1 == b1 and a2 == b2 and a3 == b3 and a4 == b4 and a5 == b5)
     fast_vresize(v1, 0)
     s.vresize(v2, 0)

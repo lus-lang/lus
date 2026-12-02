@@ -2272,9 +2272,11 @@ print(ok, err.code)  --> false  timeout
 
 Every `catch[as_table]` produces an error object with a `code` field, whatever raised the error.
 
-Lus calls the handler at the place of the error, before any function returns and before any `<close>` variable closes. A handler therefore sees the functions that led to the error, so `catch[debug.traceback]` gives the message followed by the traceback of the failing call.
+Lus calls the handler at the place of the error, before any function returns and before any `<close>` variable closes. A handler therefore sees the functions that led to the error, so `catch[debug.traceback]` gives the message followed by the traceback of the failing call. `debug.traceback` reads the call stack, so it needs the [`debug` permission](/manual/permissions).
 
 ```lus
+pledge("debug")
+
 local function parse(text)
     return fromjson(text)
 end
@@ -4655,28 +4657,28 @@ end
 
 A _vector_ is a buffer of bytes that a program can read and change in place. It holds [data that is not text](#text-and-bytes), such as the contents of an image or an archive, a network packet, or a file format with fields at fixed offsets. Every library function that produces raw bytes, such as a read from a binary file or from a socket, returns a vector.
 
-[`vector.create`](/manual/api#vector.create) makes a vector of a given size filled with zeros. [`vector.get`](/manual/api#vector.get) and [`vector.set`](/manual/api#vector.set) read and write single bytes at offsets that start at 0. `#v` is the size of the vector `v` in bytes. [`vector.pack`](/manual/api#vector.pack) and [`vector.unpack`](/manual/api#vector.unpack) write and read numbers that span several bytes, with a format string that describes the layout of each number. The following example writes the width and height of an image into an 8-byte header with the format `>I4I4`, which means two unsigned integers of 4 bytes each, most significant byte first.
+[`vector.create`](/manual/api#vector.create) makes a vector of a given size filled with zeros. [`vector.get`](/manual/api#vector.get) and [`vector.set`](/manual/api#vector.set) read and write single bytes at positions that start at 1, as the positions of strings and lists do. `#v` is the size of the vector `v` in bytes. [`vector.pack`](/manual/api#vector.pack) and [`vector.unpack`](/manual/api#vector.unpack) write and read numbers that span several bytes, with a format string that describes the layout of each number. The following example writes the width and height of an image into an 8-byte header with the format `>I4I4`, which means two unsigned integers of 4 bytes each, most significant byte first.
 
 ```lus
 -- The header of an image: width and height as 4-byte integers.
 local header = vector.create(8)
-vector.pack(header, 0, ">I4I4", 640, 480)
+vector.pack(header, 1, ">I4I4", 640, 480)
 
 print(#header)  --> 8
-print(vector.get(header, 2), vector.get(header, 3))  --> 2  128
+print(vector.get(header, 3), vector.get(header, 4))  --> 2  128
 
-local width, height = vector.unpack(header, 0, ">I4I4")
+local width, height = vector.unpack(header, 1, ">I4I4")
 print(width, height)  --> 640  480
 ```
 
-Two conventions number the bytes of a vector. A [slice](#slices) `v[i, j]` counts from 1 and includes `j`, as every slice does. The functions of the `vector` library take offsets, which count from 0 and stop before the end of a range, as the offsets of a binary file format do. [`vector.find`](/manual/api#vector.find) returns the offset where a sequence of bytes starts. `vector.tostring(v, i, j)` decodes the bytes from offset `i` up to offset `j`, without the byte at `j`. The following example reads the method of an HTTP request line both ways. The space is at offset 3, which is the fourth byte, so the three bytes before it are the slice `line[1, 3]`.
+Every function of the `vector` library numbers the bytes as a [slice](#slices) does. [`vector.find`](/manual/api#vector.find) returns the positions of the first and the last byte of a match, as `string.find` does. `vector.tostring(v, i, j)` decodes the bytes from position `i` to position `j`, both included. The following example reads the method of an HTTP request line in two ways. The space is the fourth byte, so the method is the three bytes before it.
 
 ```lus
 local line = vector.fromstring("GET /index.html")
 local space = vector.find(line, " ")
-print(space)  --> 3
-print(vector.tostring(line, 0, space))  --> GET
-print(vector.tostring(line[1, space]))  --> GET
+print(space)  --> 4
+print(vector.tostring(line, 1, space - 1))  --> GET
+print(vector.tostring(line[1, space - 1]))  --> GET
 ```
 
 [`vector.fromstring`](/manual/api#vector.fromstring) returns the bytes that encode a string, which [`vector.tostring`](/manual/api#vector.tostring) decodes back into text. The byte count of a string differs from its character count when the text has characters outside ASCII.
@@ -4697,9 +4699,11 @@ The `coroutine` library creates and controls coroutines, while the `worker` libr
 
 A program can inspect itself with the `debug` library, which reports which functions are running, the line that each one has reached, and the values of their local variables. It is for diagnostics and for tools such as debuggers and profilers. Program logic should stay independent of it, because its functions are slow and can read and change the local variables of other functions.
 
-The function that most programs use is [`debug.traceback`](/manual/api#debug.traceback), which returns a _traceback_: text that lists the chain of function calls that led to the current line. `lus` prints a traceback when an error ends the program, but a program can call `debug.traceback` at any other point. The following module logs a traceback to find the callers that still use a deprecated function.
+The function that most programs use is [`debug.traceback`](/manual/api#debug.traceback), which returns a _traceback_: text that lists the chain of function calls that led to the current line. `lus` prints a traceback when an error ends the program. A program that holds the [`debug` permission](/manual/permissions) can also call `debug.traceback` at any other point. The following module logs a traceback to find the callers that still use a deprecated function.
 
 ```lus
+pledge("debug")
+
 local stats = {}
 
 function stats.old_total(items)
@@ -4720,9 +4724,9 @@ Saved as `report.lus`, the program prints the message followed by one line per a
 ```
 old_total is deprecated
 stack traceback:
-	report.lus:4: in field 'old_total'
-	report.lus:9: in field 'report'
-	report.lus:13: in main chunk
+	report.lus:6: in field 'old_total'
+	report.lus:11: in field 'report'
+	report.lus:15: in main chunk
 	[C]: in ?
 2 items
 ```

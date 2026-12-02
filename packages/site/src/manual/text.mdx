@@ -77,7 +77,7 @@ print(joined, #joined)  --> a𐀀b  3
 
 A _vector_ is a buffer of bytes that a program can read, change, and resize. A _byte_ is an integer from 0 to 255. Programs use vectors for data that is not text, such as the contents of binary files, compressed data, and the data that sockets send and receive.
 
-Offsets into a vector start at 0, as they do in the binary formats that vectors hold. `#v` returns the size in bytes. Two vectors are equal only when they are the same vector, so two different vectors with the same contents are unequal.
+Positions in a vector start at 1, as the positions of strings and lists do, so the byte at position `i` is the byte that the slice `v[i, i]` holds. `#v` returns the size in bytes. Two vectors are equal only when they are the same vector, so two different vectors with the same contents are unequal.
 
 ### Creating and resizing
 
@@ -87,31 +87,31 @@ Offsets into a vector start at 0, as they do in the binary formats that vectors 
 global print, vector
 
 local v = vector.create(4)
-vector.set(v, 0, 255)
+vector.set(v, 1, 255)
 vector.resize(v, 8)
-print(#v, vector.get(v, 0), vector.get(v, 7))  --> 8  255  0
+print(#v, vector.get(v, 1), vector.get(v, 8))  --> 8  255  0
 
 local copy = vector.clone(v)
-vector.set(copy, 0, 1)
-print(vector.get(v, 0), vector.get(copy, 0))  --> 255  1
+vector.set(copy, 1, 1)
+print(vector.get(v, 1), vector.get(copy, 1))  --> 255  1
 ```
 
 ### Single bytes
 
-[`vector.get(v, offset)`](/manual/api#vector.get) returns the byte at an offset, or `nil` when the offset lies outside the vector. [`vector.set(v, offset, byte)`](/manual/api#vector.set) stores a byte at an offset and raises an error for an offset outside the vector and for a value outside the range 0 to 255. The size of a vector changes only when the program calls `vector.resize`, so a program resizes the vector before it writes past the end.
+[`vector.get(v, i)`](/manual/api#vector.get) returns the byte at position `i`, or `nil` when the position lies outside the vector. [`vector.set(v, i, byte)`](/manual/api#vector.set) stores a byte at a position and raises an error for a position outside the vector and for a value outside the range 0 to 255. The size of a vector changes only when the program calls `vector.resize`, so a program resizes the vector before it writes past the end.
 
 ```lus
 global print, vector
 
 local v = vector.create(4)
-print(vector.get(v, 4))  --> nil
-print(catch vector.set(v, 4, 1))  --> false  ...: bad argument #2 to 'set' (offset out of bounds)
-print(catch vector.set(v, 0, 256))  --> false  ...: bad argument #3 to 'set' (byte out of range)
+print(vector.get(v, 5))  --> nil
+print(catch vector.set(v, 5, 1))  --> false  ...: bad argument #2 to 'set' (position out of bounds)
+print(catch vector.set(v, 1, 256))  --> false  ...: bad argument #3 to 'set' (byte out of range)
 ```
 
 ### Packed values
 
-Binary formats store numbers in a fixed number of bytes, such as a 4-byte length at the start of a record. [`vector.pack(v, offset, format, ...)`](/manual/api#vector.pack) writes values into a vector in this form. [`vector.unpack(v, offset, format)`](/manual/api#vector.unpack) reads them back and returns the values followed by the offset after the last byte that it read, which is where the next read starts.
+Binary formats store numbers in a fixed number of bytes, such as a 4-byte length at the start of a record. [`vector.pack(v, pos, format, ...)`](/manual/api#vector.pack) writes values into a vector in this form, starting at position `pos`. [`vector.unpack(v, pos, format)`](/manual/api#vector.unpack) reads them back and returns the values followed by the position after the last byte that it read, which is where the next read starts.
 
 The format string describes the bytes with the items that the entry for [`string.pack`](/manual/api#string.pack) lists. In the format `"<I4I4I4"`, `<` selects little-endian byte order and each `I4` is an unsigned integer of 4 bytes. A read that extends past the end of the vector raises the error `data too short`.
 
@@ -119,25 +119,25 @@ The format string describes the bytes with the items that the entry for [`string
 global print, vector
 
 local v = vector.create(12)
-vector.pack(v, 0, "<I4I4I4", 1, 2, 3)
-print(vector.unpack(v, 4, "<I4"))  --> 2  8
+vector.pack(v, 1, "<I4I4I4", 1, 2, 3)
+print(vector.unpack(v, 5, "<I4"))  --> 2  9
 ```
 
-A file often holds many records of the same form, one after the other. [`vector.unpackmany(v, offset, format, count)`](/manual/api#vector.unpackmany) returns an iterator that unpacks the same format repeatedly, starting at `offset`, so a `for` loop visits every record. The loop ends at the end of the vector, or after `count` records when the optional `count` is given. A record that extends past the end of the vector raises the error `unpack falls out of bounds`.
+A file often holds many records of the same form, one after the other. [`vector.unpackmany(v, pos, format, count)`](/manual/api#vector.unpackmany) returns an iterator that unpacks the same format repeatedly, starting at position `pos`, so a `for` loop visits every record. The loop ends at the end of the vector, or after `count` records when the optional `count` is given. A record that extends past the end of the vector raises the error `unpack falls out of bounds`.
 
 ```lus
 global io, print, vector
 
 local v = vector.create(12)
-vector.pack(v, 0, "<I4I4I4", 1, 2, 3)
+vector.pack(v, 1, "<I4I4I4", 1, 2, 3)
 
-for n in vector.unpackmany(v, 0, "<I4") do
+for n in vector.unpackmany(v, 1, "<I4") do
     io.write(n, " ")
 end
 
 print()  --> 1 2 3
 
-for n in vector.unpackmany(v, 0, "<I4", 2) do
+for n in vector.unpackmany(v, 1, "<I4", 2) do
     io.write(n, " ")
 end
 
@@ -148,19 +148,19 @@ print()  --> 1 2
 
 `vector.fromstring(s)` returns a new vector that holds the UTF-8 bytes of a string. Given a vector, it returns a copy.
 
-`vector.tostring(v, i, j, mode)` decodes bytes as UTF-8 text and returns a string. It reads from offset `i`, which defaults to 0, up to but not including offset `j`, which defaults to the size of the vector. An offset outside the vector is replaced by the nearest end of the vector. `mode` determines what happens to bytes that are not valid text:
+`vector.tostring(v, i, j, mode)` decodes bytes as UTF-8 text and returns a string. It reads the bytes from position `i`, which defaults to 1, to position `j`, which defaults to the size of the vector, both included, so it decodes the bytes of the slice `v[i, j]`. A position outside the vector is replaced by the nearest end of the vector. `mode` determines what happens to bytes that are not valid text:
 
-- `"strict"`, the default, raises an error that gives the byte offset of the first invalid sequence. A program uses it when invalid input means that something is wrong.
+- `"strict"`, the default, raises an error that gives the position of the first byte of the first invalid sequence. A program uses it when invalid input means that something is wrong.
 - `"lossy"` replaces each invalid sequence with the replacement character U+FFFD, which displays as `�`. A program uses it to show or log data whose encoding it cannot trust.
 
 ```lus
 global print, vector
 
 local v = vector.fromstring("héllo")
-print(#v, vector.get(v, 1), vector.get(v, 2))  --> 6  195  169
+print(#v, vector.get(v, 2), vector.get(v, 3))  --> 6  195  169
 print(vector.tostring(v))  --> héllo
-print(vector.tostring(v, 0, 2, "lossy"))  --> h�
-print(catch vector.tostring(v, 0, 2))  --> false  ...: invalid UTF-8 at byte 1
+print(vector.tostring(v, 1, 2, "lossy"))  --> h�
+print(catch vector.tostring(v, 1, 2))  --> false  ...: invalid UTF-8 at byte 2
 ```
 
 String interpolation produces text, so interpolating a vector raises an error whose message says to decode the vector with `vector.tostring`. That call is where the program chooses between strict and lossy decoding.
@@ -177,7 +177,7 @@ print(`$(vector.tostring(v))`)  --> abc
 
 Library functions return raw bytes as vectors and accept vectors wherever they read raw bytes, so the type of a value shows whether a program must decode it before using it as text.
 
-- [`string.pack`](/manual/api#string.pack) returns a vector. [`string.unpack`](/manual/api#string.unpack) and `vector.unpack` read vectors. `string.unpack(format, data, pos)` counts positions from 1, as Lua does, which is convenient for code ported from Lua. `vector.unpack(v, offset, format)` counts offsets from 0, like the other `vector` functions, which is convenient for code that also reads single bytes with `vector.get`. Each returns the values, followed by the position or offset where the next read starts.
+- [`string.pack`](/manual/api#string.pack) returns a vector. [`string.unpack`](/manual/api#string.unpack) and `vector.unpack` read vectors. `string.unpack(format, data, pos)` and `vector.unpack(v, pos, format)` both count positions from 1 and return the values, followed by the position where the next read starts.
 - The [compressors and decompressors](#compression) accept a string or a vector and return a vector.
 - [`string.transcode`](#transcoding) returns a vector when the target is a byte encoding and a string when the target is a text encoding. Its input may be either.
 - [`string.dump`](/manual/api#string.dump) returns a [compiled chunk](#compiled-chunks) as a vector, which [`load`](/manual/api#load) accepts.
@@ -204,7 +204,7 @@ print(#utf16, string.transcode(utf16, "utf-16le", "utf-8"))  --> 4  hé
 
 [`io.open`](/manual/api#io.open) opens a file in text mode or in binary mode, which determines the type of the values that reads return.
 
-- In text mode, reads return strings. A read of bytes that are not valid UTF-8 raises an error that gives the byte offset. When the third argument of `io.open` is `{ lossy = true }`, a read replaces each invalid sequence with U+FFFD.
+- In text mode, reads return strings. A read of bytes that are not valid UTF-8 raises an error that gives the position of the first invalid byte. When the third argument of `io.open` is `{ lossy = true }`, a read replaces each invalid sequence with U+FFFD.
 - The letter `b` in the mode string selects binary mode, in which reads return vectors. Binary mode is for images, archives, and text in an encoding other than UTF-8. A program converts such text with `string.transcode`.
 
 A write accepts strings and vectors in either mode.
@@ -221,7 +221,7 @@ out:close()
 
 local bin <close> = io.open(path, "rb")
 local all = bin:read("a")
-print(type(all), #all, vector.get(all, 0))  --> vector  13  98
+print(type(all), #all, vector.get(all, 1))  --> vector  13  98
 fs.remove(path)
 ```
 
@@ -304,7 +304,7 @@ local utf16 = string.transcode("Hello 日本", "utf-8", "utf-16le")
 print(#utf16, string.transcode(utf16, "utf-16le", "utf-8"))  --> 16  Hello 日本
 
 local tetragram = string.transcode("𝌆", "utf-8", "utf-16le")
-print(string.format("%X %X", vector.unpack(tetragram, 0, "<I2I2")))  --> D834 DF06
+print(string.format("%X %X", vector.unpack(tetragram, 1, "<I2I2")))  --> D834 DF06
 ```
 
 ISO-8859-1, also called Latin-1, writes one byte per character, so it represents only the characters from U+0000 to U+00FF. A program reads an older file in this encoding by opening it in binary mode and converting the vector from `"iso-8859-1"` to `"utf-8"`, which produces a string.
@@ -313,7 +313,7 @@ ISO-8859-1, also called Latin-1, writes one byte per character, so it represents
 global print, string, vector
 
 local latin = string.transcode("café", "utf-8", "iso-8859-1")
-print(#latin, vector.get(latin, 3))  --> 4  233
+print(#latin, vector.get(latin, 4))  --> 4  233
 print(string.transcode(latin, "iso-8859-1", "utf-8"))  --> café
 ```
 
@@ -338,7 +338,7 @@ print(catch string.transcode("!!invalid!!", "base64", "utf-8"))  --> false  ...:
 print(catch string.transcode("日本語", "utf-8", "ascii"))  --> false  ...: codepoint U+65E5 cannot be encoded as ASCII
 
 local bytes = vector.create(2)
-vector.pack(bytes, 0, "BB", 0xFF, 0xFE)
+vector.pack(bytes, 1, "BB", 0xFF, 0xFE)
 print(catch string.transcode(bytes, "utf-8", "utf-16le"))  --> false  ...: invalid UTF-8 sequence at position 1
 ```
 
@@ -351,7 +351,7 @@ print(string.transcode("Hello 日本", "utf-8", "ascii", true))  --> Hello
 print(vector.tostring(string.transcode("€100", "utf-8", "latin1", true)))  --> 100
 
 local bytes = vector.fromstring("valid--text")
-vector.pack(bytes, 5, "BB", 0xFF, 0xFE)
+vector.pack(bytes, 6, "BB", 0xFF, 0xFE)
 print(string.transcode(bytes, "utf-8", "utf-8", true) == "valid\u{FFFD}\u{FFFD}text")  --> true
 ```
 

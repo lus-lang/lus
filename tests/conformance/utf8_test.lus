@@ -16,7 +16,7 @@ local function bytes(...)
     local v = vector.create(#list)
 
     for i, b in ipairs(list) do
-        vector.set(v, i - 1, b)
+        vector.set(v, i, b)
     end
 
     return v
@@ -25,7 +25,7 @@ end
 local function octets(v)
     local t = {}
 
-    for i = 0, #v - 1 do
+    for i = 1, #v do
         t[#t + 1] = vector.get(v, i)
     end
 
@@ -152,7 +152,7 @@ local function rejects_overlong_encoding_test()
         return vector.tostring(overlong)
     end)
 
-    assert(string.find(vector.tostring(overlong, 0, 2, "lossy"), "\u{FFFD}", 1, true))
+    assert(string.find(vector.tostring(overlong, 1, 2, "lossy"), "\u{FFFD}", 1, true))
 end
 
 local function codes_iterates_mixed_multi_byte_correctly_test()
@@ -203,34 +203,34 @@ end
 -- Each case is a malformed byte sequence with the zero-based offset where strict
 -- decoding reports the failure.
 local malformed_bytes_fail_strict_decoding_and_become_replacement_characters_cases = {
-    { { 0x80 }, 0 },
-    { { 0xBF }, 0 },
-    { { 0x41, 0x80 }, 1 },
-    { { 0x61, 0x62, 0xBF }, 2 },
-    { { 0xC2 }, 0 },
-    { { 0x41, 0xC2 }, 1 },
-    { { 0xE2 }, 0 },
-    { { 0xE2, 0x82 }, 0 },
-    { { 0x41, 0xE2, 0x82 }, 1 },
-    { { 0xF0 }, 0 },
-    { { 0xF0, 0x9F }, 0 },
-    { { 0xF0, 0x9F, 0x98 }, 0 },
-    { { 0xC0, 0xAF }, 0 },
-    { { 0xC1, 0xBF }, 0 },
-    { { 0xE0, 0x80, 0x80 }, 0 },
-    { { 0xE0, 0x9F, 0xBF }, 0 },
-    { { 0xF0, 0x80, 0x80, 0x80 }, 0 },
-    { { 0xF0, 0x8F, 0xBF, 0xBF }, 0 },
-    { { 0xF4, 0x90, 0x80, 0x80 }, 0 },
-    { { 0xF7, 0xBF, 0xBF, 0xBF }, 0 },
-    { { 0xFE }, 0 },
-    { { 0xFF }, 0 },
-    { { 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0xFF, 0x77, 0x6F, 0x72, 0x6C, 0x64 }, 5 },
+    { { 0x80 }, 1 },
+    { { 0xBF }, 1 },
+    { { 0x41, 0x80 }, 2 },
+    { { 0x61, 0x62, 0xBF }, 3 },
+    { { 0xC2 }, 1 },
+    { { 0x41, 0xC2 }, 2 },
+    { { 0xE2 }, 1 },
+    { { 0xE2, 0x82 }, 1 },
+    { { 0x41, 0xE2, 0x82 }, 2 },
+    { { 0xF0 }, 1 },
+    { { 0xF0, 0x9F }, 1 },
+    { { 0xF0, 0x9F, 0x98 }, 1 },
+    { { 0xC0, 0xAF }, 1 },
+    { { 0xC1, 0xBF }, 1 },
+    { { 0xE0, 0x80, 0x80 }, 1 },
+    { { 0xE0, 0x9F, 0xBF }, 1 },
+    { { 0xF0, 0x80, 0x80, 0x80 }, 1 },
+    { { 0xF0, 0x8F, 0xBF, 0xBF }, 1 },
+    { { 0xF4, 0x90, 0x80, 0x80 }, 1 },
+    { { 0xF7, 0xBF, 0xBF, 0xBF }, 1 },
+    { { 0xFE }, 1 },
+    { { 0xFF }, 1 },
+    { { 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0xFF, 0x77, 0x6F, 0x72, 0x6C, 0x64 }, 6 },
 }
 
 local function malformed_bytes_fail_strict_decoding_and_become_replacement_characters_test(
     list,
-    offset
+    position
 )
     local v = bytes(table.unpack(list))
 
@@ -238,8 +238,8 @@ local function malformed_bytes_fail_strict_decoding_and_become_replacement_chara
         return vector.tostring(v)
     end)
 
-    assert(string.find(tostring(err), tostring(offset), 1, true))
-    local lossy = vector.tostring(v, 0, #v, "lossy")
+    assert(string.find(tostring(err), `at byte $position`, 1, true))
+    local lossy = vector.tostring(v, 1, #v, "lossy")
     assert(string.find(lossy, "\u{FFFD}", 1, true))
 end
 
@@ -259,7 +259,7 @@ local function the_wtf_8_bytes_of_a_lone_surrogate_survive_a_vector_round_trip_t
     local lone = utf8.char(0xD800)
     local raw = vector.fromstring(lone)
     assert(same(octets(raw), { 0xED, 0xA0, 0x80 }))
-    assert(utf8.len(vector.tostring(raw, 0, #raw, "lossy"), 1, -1, true) >= 1)
+    assert(utf8.len(vector.tostring(raw, 1, #raw, "lossy"), 1, -1, true) >= 1)
 end
 
 -- Group: utf8.len

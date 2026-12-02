@@ -606,7 +606,7 @@ end
 local function checksum(v)
     local sum = 0
 
-    for i = 0, #v - 1 do
+    for i = 1, #v do
         sum = (sum + vector.unpack(v, i, "B")) % 4294967296
     end
 
@@ -648,7 +648,7 @@ local function allocate_and_drop_vectors_does_not_grow_the_heap_test(size, iters
 
     for i = 1, iters do
         local v = vector.create(size)
-        vector.pack(v, 0, "I4", i)
+        vector.pack(v, 1, "I4", i)
         -- v goes out of scope every iteration and becomes collectable.
     end
 
@@ -679,7 +679,7 @@ end
 -- cloned vectors drop cleanly
 local function cloned_vectors_drop_cleanly_test()
     local seed = vector.create(1024)
-    vector.pack(seed, 0, "I4", 0x11223344)
+    vector.pack(seed, 1, "I4", 0x11223344)
     collectgarbage()
     collectgarbage()
     local before = collectgarbage("count")
@@ -693,7 +693,7 @@ local function cloned_vectors_drop_cleanly_test()
     local after = collectgarbage("count")
     assert(after - before < 128, `cloned vectors leaked $((after - before)) KB`)
     -- The retained seed must be untouched by all that churn.
-    assert(vector.unpack(seed, 0, "I4") == 0x11223344)
+    assert(vector.unpack(seed, 1, "I4") == 0x11223344)
 end
 
 -- ============================================================
@@ -758,12 +758,12 @@ end
 local function vector_weak_value_is_retained_while_referenced_test()
     local w = setmetatable({}, { __mode = "v" })
     local keep = vector.create(64)
-    vector.pack(keep, 0, "I4", 4242)
+    vector.pack(keep, 1, "I4", 4242)
     w[1] = keep
     collectgarbage()
     collectgarbage()
     assert(w[1] == keep, "held vector value must survive collection")
-    assert(vector.unpack(w[1], 0, "I4") == 4242)
+    assert(vector.unpack(w[1], 1, "I4") == 4242)
 end
 
 -- many vector weak keys clear in bulk
@@ -829,7 +829,7 @@ local function vectors_do_not_leak_in_generational_mode_test()
 
     for i = 1, 3000 do
         local v = vector.create(256)
-        vector.pack(v, 0, "I4", i)
+        vector.pack(v, 1, "I4", i)
     end
 
     collectgarbage()
@@ -841,12 +841,12 @@ end
 -- single basic step and a huge step leave vectors intact
 local function single_basic_step_and_a_huge_step_leave_vectors_intact_test()
     local v = vector.create(1024)
-    vector.pack(v, 0, "I8", 0x0102030405060708)
+    vector.pack(v, 1, "I8", 0x0102030405060708)
     -- step with size 0 performs one basic step, a very large size completes a cycle.
     collectgarbage("step", 0)
     collectgarbage("step", 1000000)
     assert(
-        vector.unpack(v, 0, "I8") == 0x0102030405060708,
+        vector.unpack(v, 1, "I8") == 0x0102030405060708,
         "held vector must survive explicit steps"
     )
 end
@@ -1058,7 +1058,7 @@ end
 local function large_held_vector_survives_small_garbage_churn_intact_test()
     local big = vector.create(65536)
 
-    for i = 0, #big - 1 do
+    for i = 1, #big do
         vector.pack(big, i, "B", (i * 7 + 3) % 256)
     end
 
@@ -1083,7 +1083,7 @@ end
 -- vector resize under GC churn preserves data
 local function vector_resize_under_gc_churn_preserves_data_test()
     local v = vector.create(8)
-    vector.pack(v, 0, "I4", 0xDEADBEEF)
+    vector.pack(v, 1, "I4", 0xDEADBEEF)
 
     for i = 1, 2000 do
         vector.resize(v, 8 + (i % 4096))
@@ -1096,13 +1096,13 @@ local function vector_resize_under_gc_churn_preserves_data_test()
     end
 
     -- The head of the buffer, always within range, must be intact.
-    assert(vector.unpack(v, 0, "I4") == 0xDEADBEEF, "resize churn must preserve leading bytes")
+    assert(vector.unpack(v, 1, "I4") == 0xDEADBEEF, "resize churn must preserve leading bytes")
 end
 
 -- resize down then up under churn zero-fills re-exposed bytes
 local function resize_down_then_up_under_churn_zero_fills_re_exposed_bytes_test()
     local v = vector.create(64)
-    vector.pack(v, 0, "I4", 0x5A5A5A5A)
+    vector.pack(v, 1, "I4", 0x5A5A5A5A)
 
     for i = 1, 500 do
         vector.resize(v, 8)
@@ -1115,9 +1115,9 @@ local function resize_down_then_up_under_churn_zero_fills_re_exposed_bytes_test(
     end
 
     -- Bytes above offset 8 were dropped and re-added, so they must read as zero.
-    assert(vector.unpack(v, 8, "I4") == 0, "re-exposed bytes must be zero after churned resize")
+    assert(vector.unpack(v, 9, "I4") == 0, "re-exposed bytes must be zero after churned resize")
     -- The retained head must still hold its value.
-    assert(vector.unpack(v, 0, "I4") == 0x5A5A5A5A, "leading bytes must be preserved")
+    assert(vector.unpack(v, 1, "I4") == 0x5A5A5A5A, "leading bytes must be preserved")
 end
 
 -- a vector resurrected inside a finalizer keeps its data
@@ -1126,7 +1126,7 @@ local function a_vector_resurrected_inside_a_finalizer_keeps_its_data_test()
 
     do
         local v = vector.create(4)
-        vector.pack(v, 0, "I4", 0x600DF00D)
+        vector.pack(v, 1, "I4", 0x600DF00D)
 
         setmetatable({ buf = v }, {
             __gc = function(self)
@@ -1139,12 +1139,12 @@ local function a_vector_resurrected_inside_a_finalizer_keeps_its_data_test()
     collectgarbage()
     assert(saved.buf ~= nil, "finalizer must be able to resurrect the vector")
     assert(
-        vector.unpack(saved.buf, 0, "I4") == 0x600DF00D,
+        vector.unpack(saved.buf, 1, "I4") == 0x600DF00D,
         "resurrected vector data must be intact"
     )
     -- The resurrected vector must remain fully usable.
-    vector.pack(saved.buf, 0, "I4", 1)
-    assert(vector.unpack(saved.buf, 0, "I4") == 1)
+    vector.pack(saved.buf, 1, "I4", 1)
+    assert(vector.unpack(saved.buf, 1, "I4") == 1)
 end
 
 -- checksum detects corruption so the test can fail
@@ -1152,12 +1152,12 @@ local function checksum_detects_corruption_so_the_test_can_fail_test()
     -- Guard against a tautological checksum: mutating one byte must change it.
     local v = vector.create(32)
 
-    for i = 0, 31 do
+    for i = 1, 32 do
         vector.pack(v, i, "B", i)
     end
 
     local a = checksum(v)
-    vector.pack(v, 5, "B", 200)
+    vector.pack(v, 6, "B", 200)
     assert(checksum(v) ~= a, "checksum must change when a byte changes")
 end
 
@@ -1169,8 +1169,8 @@ end
 local function slice_results_are_vectors_that_drop_without_leaking_test()
     local base = vector.create(1024)
 
-    for i = 0, 1023 do
-        vector.pack(base, i, "B", i % 256)
+    for i = 1, 1024 do
+        vector.pack(base, i, "B", (i - 1) % 256)
     end
 
     collectgarbage()
@@ -1187,7 +1187,7 @@ local function slice_results_are_vectors_that_drop_without_leaking_test()
     local after = collectgarbage("count")
     assert(after - before < 128, `slice copies leaked $((after - before)) KB`)
     -- The base buffer must be untouched by all the slicing.
-    assert(vector.unpack(base, 100, "B") == 100)
+    assert(vector.unpack(base, 101, "B") == 100)
 end
 
 -- vector tostring rendering is stable across collections
@@ -1204,13 +1204,13 @@ local function unpackmany_iteration_stays_correct_with_interleaved_gc_steps_test
     local v = vector.create(4000)
 
     for i = 0, 999 do
-        vector.pack(v, i * 4, "I4", i)
+        vector.pack(v, i * 4 + 1, "I4", i)
     end
 
     local sum = 0
     local n = 0
 
-    for val in vector.unpackmany(v, 0, "I4") do
+    for val in vector.unpackmany(v, 1, "I4") do
         sum = sum + val
         n = n + 1
 
@@ -1262,11 +1262,11 @@ local function finalizer_can_read_a_vector_still_owned_by_the_dying_object_test(
 
     do
         local v = vector.create(8)
-        vector.pack(v, 0, "I4", 0xABCD1234)
+        vector.pack(v, 1, "I4", 0xABCD1234)
 
         setmetatable({ buf = v }, {
             __gc = function(self)
-                seen.value = vector.unpack(self.buf, 0, "I4")
+                seen.value = vector.unpack(self.buf, 1, "I4")
                 seen.size = #self.buf
             end,
         })
@@ -1305,11 +1305,11 @@ local function all_finalizers_holding_vectors_run_and_read_their_own_data_test()
 
     for i = 1, 8 do
         local v = vector.create(4)
-        vector.pack(v, 0, "I4", i * 100)
+        vector.pack(v, 1, "I4", i * 100)
 
         setmetatable({ buf = v }, {
             __gc = function(self)
-                total = total + vector.unpack(self.buf, 0, "I4")
+                total = total + vector.unpack(self.buf, 1, "I4")
             end,
         })
     end

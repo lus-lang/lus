@@ -840,7 +840,7 @@ pub const Thread = struct {
     pub fn newString(l: *Thread, b: []const u8) Error!*String {
         return newStringIn(l.g, b) catch |e| switch (e) {
             error.OutOfMemory => l.raiseMem(),
-            error.InvalidUtf8 => l.raiseFmt("invalid UTF-8 in string at byte {d}", .{wtf8.analyze(b).error_offset}),
+            error.InvalidUtf8 => l.raiseFmt("invalid UTF-8 in string at byte {d}", .{wtf8.analyze(b).error_offset + 1}),
         };
     }
 

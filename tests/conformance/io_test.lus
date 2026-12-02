@@ -131,8 +131,8 @@ local function binary_mode_round_trips_embedded_nul_and_crlf_bytes_test()
     assert(type(back) == "vector")
     assert(#back == 6)
     assert(vector.tostring(back) == raw)
-    assert(vector.get(back, 1) == 0)
-    assert(vector.get(back, 3) == 13)
+    assert(vector.get(back, 2) == 0)
+    assert(vector.get(back, 4) == 13)
 end
 
 -- ============================================

@@ -1248,7 +1248,7 @@ pub fn pushRow(l: *Thread, s: *Stmt) Error!void {
                 const info = wtf8.analyze(bytes);
                 if (!info.valid) {
                     const cname = std.mem.span(c.sqlite3_column_name(st, i) orelse "?");
-                    return l.raiseFmt("invalid UTF-8 in TEXT column '{s}' at byte {d} (select it as a BLOB to read raw bytes)", .{ cname, info.error_offset });
+                    return l.raiseFmt("invalid UTF-8 in TEXT column '{s}' at byte {d} (select it as a BLOB to read raw bytes)", .{ cname, info.error_offset + 1 });
                 }
                 const str = state.newStringKnown(l.g, bytes, info.ascii, info.chars) catch return l.raiseMem();
                 break :blk Value.obj(.string, str);

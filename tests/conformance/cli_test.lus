@@ -370,7 +370,7 @@ local function same_build_compiler_chunks_round_trip_and_reject_header_damage_te
     assert(run_out:find("binary-round-trip", 1, true), run_out)
 
     local damaged = vector.clone(bytes)
-    vector.set(damaged, 4, (vector.get(damaged, 4) + 1) & 0xff)
+    vector.set(damaged, 5, (vector.get(damaged, 5) + 1) & 0xff)
     write_file(corrupt, damaged)
     local accepted, damage_out = run_command(`$lus_cmd $corrupt`)
     assert(not accepted, "damaged binary header was accepted")

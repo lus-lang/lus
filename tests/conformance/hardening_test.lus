@@ -1102,13 +1102,14 @@ local function debug_is_a_permission_to_pledge_test()
     local script = io.open("nodebug.lus", "w")
 
     script:write([[print((catch debug.getregistry()))
-print(type(debug.traceback()))
+print((catch debug.traceback()))
 print(pledge("debug"))
-print((catch debug.getregistry()))]])
+print((catch debug.getregistry()))
+print(type(debug.traceback()))]])
 
     script:close()
     local out = os.spawn({ exe, "nodebug.lus" }, { stdout = "pipe" }).stdout:read("a")
-    assert(out == "false\nstring\ntrue\ntrue\n", out)
+    assert(out == "false\nfalse\ntrue\ntrue\nstring\n", out)
 end
 
 local function a_catch_handler_runs_above_the_failing_frames_test()
@@ -1323,7 +1324,7 @@ end
 -- no memory for the size that the frame claims.
 local function zstd_reserves_for_the_data_of_a_frame_test()
     local frame = vector.create(14)
-    vector.pack(frame, 0, "<I4BBI8", 0xFD2FB528, 0xC0, 0, 1 << 50)
+    vector.pack(frame, 1, "<I4BBI8", 0xFD2FB528, 0xC0, 0, 1 << 50)
     local ok, err = catch vector.archive.zstd.decompress(frame, 1 << 60)
     assert(not ok and not string.find(tostring(err), "memory", 1, true), tostring(err))
     ok, err = catch vector.archive.zstd.decompress(frame)

@@ -23,7 +23,7 @@ The following example changes a copy and reads both vectors.
 ```lus
 local v = vector.fromstring("abc")
 local copy = vector.clone(v)
-vector.set(copy, 0, 65)
+vector.set(copy, 1, 65)
 print(vector.tostring(v), vector.tostring(copy))  --> abc  Abc
 print(copy == v, #copy)  --> false  3
 ```

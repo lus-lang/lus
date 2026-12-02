@@ -32,13 +32,10 @@ local function join(...)
     end
 
     local out = vector.create(total)
-    local at = 0
+    local at = 1
 
     for _, p in ipairs(parts) do
-        for i = 0, #p - 1 do
-            vector.set(out, at + i, vector.get(p, i))
-        end
-
+        vector.copy(out, at, p)
         at = at + #p
     end
 
@@ -65,13 +62,13 @@ end
 
 local function gzip_roundtrip_vector_test()
     local v = vector.create(#sample, true)
-    vector.pack(v, 0, "c" .. #sample, sample)
+    vector.pack(v, 1, "c" .. #sample, sample)
     local compressed = vector.archive.gzip.compress(v)
     assert(type(compressed) == "vector")
     local decompressed = vector.archive.gzip.decompress(compressed)
     assert(type(decompressed) == "vector")
     assert(#decompressed == #sample)
-    local result = vector.unpack(decompressed, 0, "c" .. #sample)
+    local result = vector.unpack(decompressed, 1, "c" .. #sample)
     assert(result == sample)
 end
 
@@ -119,13 +116,13 @@ end
 
 local function deflate_roundtrip_vector_test()
     local v = vector.create(#sample, true)
-    vector.pack(v, 0, "c" .. #sample, sample)
+    vector.pack(v, 1, "c" .. #sample, sample)
     local compressed = vector.archive.deflate.compress(v)
     assert(type(compressed) == "vector")
     local decompressed = vector.archive.deflate.decompress(compressed)
     assert(type(decompressed) == "vector")
     assert(#decompressed == #sample)
-    local result = vector.unpack(decompressed, 0, "c" .. #sample)
+    local result = vector.unpack(decompressed, 1, "c" .. #sample)
     assert(result == sample)
 end
 
@@ -159,13 +156,13 @@ end
 
 local function zstd_roundtrip_vector_test()
     local v = vector.create(#sample, true)
-    vector.pack(v, 0, "c" .. #sample, sample)
+    vector.pack(v, 1, "c" .. #sample, sample)
     local compressed = vector.archive.zstd.compress(v)
     assert(type(compressed) == "vector")
     local decompressed = vector.archive.zstd.decompress(compressed)
     assert(type(decompressed) == "vector")
     assert(#decompressed == #sample)
-    local result = vector.unpack(decompressed, 0, "c" .. #sample)
+    local result = vector.unpack(decompressed, 1, "c" .. #sample)
     assert(result == sample)
 end
 
@@ -205,13 +202,13 @@ end
 
 local function brotli_roundtrip_vector_test()
     local v = vector.create(#sample, true)
-    vector.pack(v, 0, "c" .. #sample, sample)
+    vector.pack(v, 1, "c" .. #sample, sample)
     local compressed = vector.archive.brotli.compress(v)
     assert(type(compressed) == "vector")
     local decompressed = vector.archive.brotli.decompress(compressed)
     assert(type(decompressed) == "vector")
     assert(#decompressed == #sample)
-    local result = vector.unpack(decompressed, 0, "c" .. #sample)
+    local result = vector.unpack(decompressed, 1, "c" .. #sample)
     assert(result == sample)
 end
 
@@ -257,13 +254,13 @@ end
 
 local function lz4_roundtrip_vector_test()
     local v = vector.create(#sample, true)
-    vector.pack(v, 0, "c" .. #sample, sample)
+    vector.pack(v, 1, "c" .. #sample, sample)
     local compressed = vector.archive.lz4.compress(v)
     assert(type(compressed) == "vector")
     local decompressed = vector.archive.lz4.decompress(compressed)
     assert(type(decompressed) == "vector")
     assert(#decompressed == #sample)
-    local result = vector.unpack(decompressed, 0, "c" .. #sample)
+    local result = vector.unpack(decompressed, 1, "c" .. #sample)
     assert(result == sample)
 end
 
@@ -340,7 +337,7 @@ local _all_codecs = { "gzip", "deflate", "zstd", "brotli", "lz4" }
 -- inject deterministic corruption rather than relying on randomness.
 local function flip_bit(v, pos, bit)
     local c = vector.clone(v)
-    vector.set(c, pos - 1, vector.get(c, pos - 1) ~ (1 << bit))
+    vector.set(c, pos, vector.get(c, pos) ~ (1 << bit))
     return c
 end
 
@@ -349,8 +346,8 @@ end
 local function all_bytes_vector()
     local v = vector.create(1024)
 
-    for i = 0, 1023 do
-        vector.set(v, i, i % 256)
+    for i = 1, 1024 do
+        vector.set(v, i, (i - 1) % 256)
     end
 
     return v
@@ -712,8 +709,8 @@ local function highly_compressible_input_expands_to_the_correct_size_test(codec)
 
     if ok then
         assert(#dec == #zeros)
-        assert(vector.get(dec, 0) == 0)
-        assert(vector.get(dec, #dec - 1) == 0)
+        assert(vector.get(dec, 1) == 0)
+        assert(vector.get(dec, #dec) == 0)
     end
 end
 
@@ -852,9 +849,9 @@ local compress_does_not_mutate_the_input_vector_cases = {
 
 local function compress_does_not_mutate_the_input_vector_test(codec)
     local v = vector.create(#sample, true)
-    vector.pack(v, 0, "c" .. #sample, sample)
-    local before = vector.unpack(v, 0, "c" .. #sample)
+    vector.pack(v, 1, "c" .. #sample, sample)
+    local before = vector.unpack(v, 1, "c" .. #sample)
     vector.archive[codec].compress(v)
-    local after = vector.unpack(v, 0, "c" .. #sample)
+    local after = vector.unpack(v, 1, "c" .. #sample)
     assert(before == after, `$codec compress must not alter the input vector`)
 end

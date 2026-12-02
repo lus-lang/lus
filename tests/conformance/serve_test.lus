@@ -212,8 +212,8 @@ end
 local function a_body_of_arbitrary_bytes_test()
     local bytes = vector.create(256)
 
-    for i = 0, 255 do
-        bytes:set(i, i)
+    for i = 1, 256 do
+        bytes:set(i, i - 1)
     end
 
     local seen
@@ -233,12 +233,12 @@ local function a_body_of_arbitrary_bytes_test()
 
         local echoed = sock:receive(256)
 
-        for i = 0, 255 do
-            assert(echoed:get(i) == i)
+        for i = 1, 256 do
+            assert(echoed:get(i) == i - 1)
         end
     end)
 
-    assert(#seen == 256 and seen:get(255) == 255)
+    assert(#seen == 256 and seen:get(256) == 255)
 end
 
 local function a_chunked_body_test()
@@ -1664,7 +1664,7 @@ local function refused_test(request, expected)
     if string.find(request, "[\1\2]") then
         local raw = vector.fromstring(request)
 
-        for i = 0, #raw - 1 do
+        for i = 1, #raw do
             if raw:get(i) == 1 then
                 raw:set(i, 0xFF)
             elseif raw:get(i) == 2 then

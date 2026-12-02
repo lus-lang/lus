@@ -54,7 +54,7 @@ local function raw_bytes(...)
     local v = vector.create(#list)
 
     for i, b in ipairs(list) do
-        vector.set(v, i - 1, b)
+        vector.set(v, i, b)
     end
 
     return v
@@ -120,7 +120,7 @@ local function round_trip_test(format)
         vector.tostring(a.read(packed, "./docs//readme.txt")) == string.rep("hello archive ", 200)
     )
     assert(vector.tostring(a.read(packed, "café/naïve.txt")) == "unicode")
-    assert(vector.get(a.read(packed, "stored.bin"), 3) == 255)
+    assert(vector.get(a.read(packed, "stored.bin"), 4) == 255)
     assert(#a.read(packed, "empty.txt") == 0)
     assert(a.read(packed, "missing.txt") == nil)
 end

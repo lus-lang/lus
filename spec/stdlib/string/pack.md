@@ -31,7 +31,7 @@ An integer that does not fit in its size raises `integer overflow`. A value with
 local v = string.pack("<i4d", 7, 0.5)
 print(type(v), #v)  --> vector  12
 print(string.unpack("<i4d", v))  --> 7  0.5  13
-print(vector.get(string.pack(">I2", 258), 0))  --> 1
+print(vector.get(string.pack(">I2", 258), 1))  --> 1
 print(#string.pack("s1", "é"))  --> 3
 ```
 

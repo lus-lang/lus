@@ -251,7 +251,7 @@ fn wrap(l: *Thread, h: *Handle, bytes: []const u8) Error!Value {
     if (h.binary) return Value.obj(.vector, try vector.newVector(l, bytes));
     const a = wtf8.analyze(bytes);
     if (a.valid) return Value.obj(.string, state.newStringKnown(l.g, bytes, a.ascii, a.chars) catch return l.raiseMem());
-    if (!h.lossy) return l.raiseFmt("invalid UTF-8 in input at byte {d} (open the file with {{ lossy = true }} or in binary mode)", .{a.error_offset});
+    if (!h.lossy) return l.raiseFmt("invalid UTF-8 in input at byte {d} (open the file with {{ lossy = true }} or in binary mode)", .{a.error_offset + 1});
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(l.g.gpa);
     wtf8.appendLossy(l.g.gpa, &buf, bytes) catch return l.raiseMem();

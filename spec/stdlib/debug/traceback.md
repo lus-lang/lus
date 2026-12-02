@@ -26,9 +26,13 @@ The function returns the message followed by a newline, when there is a message,
 
 If `message` is neither a string, a number, nor `nil`, the function returns it unchanged and builds no traceback, so an error handler can pass any error object through. A non-integer `level` raises `bad argument #2 to 'traceback'`.
 
+The function reads the call stack, so it needs the [`debug` permission](/manual/permissions#permission-names), which a script pledges or receives with `-P debug`. Without it, every call raises `permission "debug" denied for debug.traceback`, including a call as the handler of `catch[debug.traceback]`.
+
 The following example takes a traceback inside a function and prints its first two lines, which do not depend on the file name.
 
 ```lus
+pledge("debug")
+
 local function checkpoint()
     return debug.traceback("checkpoint reached")
 end

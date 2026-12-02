@@ -26,7 +26,7 @@ The following example creates a vector and reads its size and first byte.
 
 ```lus
 local v = vector.create(1024)
-print(#v, vector.get(v, 0))  --> 1024  0
+print(#v, vector.get(v, 1))  --> 1024  0
 print(#vector.create(0))  --> 0
 ```
 

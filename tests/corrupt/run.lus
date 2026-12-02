@@ -311,13 +311,13 @@ local function drain(sock, wait)
             break
         end
 
-        bytes[#bytes + 1] = vector.get(got, 0)
+        bytes[#bytes + 1] = vector.get(got, 1)
     end
 
     local v = vector.create(#bytes)
 
     for i, b in ipairs(bytes) do
-        vector.set(v, i - 1, b)
+        vector.set(v, i, b)
     end
 
     return v
@@ -561,12 +561,12 @@ local function input(target, seed, kind, k)
     if kind == "trunc" then
         v = vector.create(i)
 
-        for j = 0, i - 1 do
+        for j = 1, i do
             vector.set(v, j, vector.get(src, j))
         end
     else
         v = vector.clone(src)
-        local byte = i // 8
+        local byte = i // 8 + 1
         vector.set(v, byte, vector.get(v, byte) ~ (1 << (i % 8)))
     end
 

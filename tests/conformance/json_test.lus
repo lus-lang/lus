@@ -1394,9 +1394,9 @@ local function a_lone_high_surrogate_encodes_to_its_three_byte_wtf_8_form_test()
     assert(string.byte(s, 1) == 0xD83D)
     local raw = vector.fromstring(s)
     assert(#raw == 3)
-    assert(vector.get(raw, 0) == 0xED)
-    assert(vector.get(raw, 1) == 0xA0)
-    assert(vector.get(raw, 2) == 0xBD)
+    assert(vector.get(raw, 1) == 0xED)
+    assert(vector.get(raw, 2) == 0xA0)
+    assert(vector.get(raw, 3) == 0xBD)
 end
 
 -- a low surrogate followed by a high surrogate encodes each separately

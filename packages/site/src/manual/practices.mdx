@@ -209,21 +209,21 @@ out:close()
 
 local f <close> = io.open(path, "rb")
 local bytes = f:read("a")
-print(#bytes, vector.unpack(bytes, 0, "<c4I2I2"))  --> 8  LUSB  1  3  8
+print(#bytes, vector.unpack(bytes, 1, "<c4I2I2"))  --> 8  LUSB  1  3  9
 fs.remove(path)
 ```
 
-Convert bytes to text once, where they enter the program, with [`vector.tostring`](/manual/api#vector.tostring), so that the rest of the program works with strings, which are always valid. The default mode, `"strict"`, is for data that must be valid and raises an error that names the offset of the first invalid byte. The mode `"lossy"` is for text that is only displayed and replaces each invalid sequence with U+FFFD. The following example converts a vector with one invalid byte in both modes.
+Convert bytes to text once, where they enter the program, with [`vector.tostring`](/manual/api#vector.tostring), so that the rest of the program works with strings, which are always valid. The default mode, `"strict"`, is for data that must be valid and raises an error that names the position of the first invalid byte. The mode `"lossy"` is for text that is only displayed and replaces each invalid sequence with U+FFFD. The following example converts a vector with one invalid byte in both modes.
 
 ```lus
 global print, vector
 
 local v = vector.fromstring("ok")
 vector.resize(v, 3)
-vector.set(v, 2, 0xFF)
+vector.set(v, 3, 0xFF)
 
-print(catch vector.tostring(v))  --> false  ...: invalid UTF-8 at byte 2
-print(vector.tostring(v, 0, 3, "lossy"))  --> ok�
+print(catch vector.tostring(v))  --> false  ...: invalid UTF-8 at byte 3
+print(vector.tostring(v, 1, 3, "lossy"))  --> ok�
 ```
 
 [Text and bytes](/manual/text) describes strings, vectors, transcoding, and compression in full.

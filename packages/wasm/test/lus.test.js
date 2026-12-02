@@ -100,8 +100,8 @@ describe("run", () => {
         'print(("héllo"):upper(), #"héllo", ("héllo"):sub(2, 2))',
         'print(table.concat(("a,b,c"):split(","), "|"), string.format("%5.2f", 3.14159))',
         'local v = vector.create(4)',
-        'vector.pack(v, 0, "I4", 7)',
-        "print(#v, (vector.unpack(v, 0, \"I4\")))",
+        'vector.pack(v, 1, "I4", 7)',
+        "print(#v, (vector.unpack(v, 1, \"I4\")))",
         "print(tojson({1, 2, {k = true}}), fromjson('{\"a\": [1, 2]}').a[2])",
       ].join("\n"),
     );

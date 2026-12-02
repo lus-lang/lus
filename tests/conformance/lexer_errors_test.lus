@@ -342,11 +342,11 @@ end
 -- byte in a message reads as its decimal value.
 local function a_byte_outside_utf8_is_quoted_by_its_value_test()
     local v = vector.fromstring("x = 1 ?")
-    vector.set(v, 6, 255)
+    vector.set(v, 7, 255)
     local _, msg = load(v, "=bytes")
     assert(msg == "bytes:1: unexpected symbol near '<\\255>'", msg)
     local w = vector.fromstring('x = "?\n')
-    vector.set(w, 5, 195)
+    vector.set(w, 6, 195)
     local _, msg2 = load(w, "=bytes")
     assert(msg2 == "bytes:1: unfinished string near '\"<\\195>'", msg2)
 end

@@ -570,7 +570,7 @@ scripts["vecinfo"] = [==[
 local v = worker.peek()
 worker.message(type(v))
 worker.message(#v)
-worker.message(vector.get(v, 0))
+worker.message(vector.get(v, 1))
 ]==]
 
 -- Echoes its varargs back to the parent one by one. This mirrors the stable
@@ -891,7 +891,7 @@ end
 local function send_transfers_a_vector_value_test()
     local w = worker.create(gen("vecinfo"))
     local v = vector.create(8)
-    vector.set(v, 0, 42)
+    vector.set(v, 1, 42)
     worker.send(w, v)
     local msgs = drain(w)
     assert(msgs[1] == "vector")

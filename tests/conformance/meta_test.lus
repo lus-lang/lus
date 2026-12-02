@@ -120,11 +120,11 @@ end
 local function vectors_are_readonly_test()
     local V <meta> = vector.fromstring("ab")
     assert(#V == 2)
-    local ok, err = catch vector.set(V, 0, 7)
+    local ok, err = catch vector.set(V, 1, 7)
     assert(ok == false and tostring(err):find("read-only", 1, true) ~= nil)
     local copy = vector.clone(V)
-    vector.set(copy, 0, 7)
-    assert(vector.get(copy, 0) == 7 and vector.get(V, 0) == 97)
+    vector.set(copy, 1, 7)
+    assert(vector.get(copy, 1) == 7 and vector.get(V, 1) == 97)
 end
 
 -- A binary chunk loads only with the `bytecode` permission, which the
@@ -157,7 +157,7 @@ local function survives_string_dump_test()
         G.a.n = 2
     end) == false)
 
-    assert((catch vector.set(G.v, 0, 1)) == false)
+    assert((catch vector.set(G.v, 1, 1)) == false)
 end
 
 local function meta_is_const_test()

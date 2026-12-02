@@ -32,4 +32,4 @@ print(string.unpack("<i2", v, -2))  --> 2  5
 print(string.unpack("z", "hé\0rest"))  --> hé  5
 ```
 
-Positions count bytes, so a string argument with characters outside ASCII has more positions than characters. [`vector.unpack`](/manual/api#vector.unpack) reads the same formats with 0-based offsets, and [`string.packsize`](/manual/api#string.packsize) gives the size of a fixed format.
+Positions count bytes, so a string argument with characters outside ASCII has more positions than characters. [`vector.unpack`](/manual/api#vector.unpack) reads the same formats from a vector, and [`string.packsize`](/manual/api#string.packsize) gives the size of a fixed format.

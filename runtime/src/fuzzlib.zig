@@ -59,7 +59,7 @@ const prelude =
     \\end
     \\local function veq(a, b)
     \\    if vector.size(a) ~= vector.size(b) then return false end
-    \\    for i = 0, vector.size(a) - 1 do if vector.get(a, i) ~= vector.get(b, i) then return false end end
+    \\    for i = 1, vector.size(a) do if vector.get(a, i) ~= vector.get(b, i) then return false end end
     \\    return true
     \\end
     \\
@@ -199,8 +199,8 @@ const pack = target(
     \\    local ok2, a, b = catch string.unpack(A, packed)
     \\    if not ok2 then fail("unpack fails on what pack made:", A, a) end
     \\end
-    \\catch vector.unpack(V, 0, A)
-    \\catch vector.pack(vector.create(16), 0, A, 1, 2.5, "s")
+    \\catch vector.unpack(V, 1, A)
+    \\catch vector.pack(vector.create(16), 1, A, 1, 2.5, "s")
 , &.{ "\x04<i4>I2z", "\x03=!4bhjn", "\x02s1s2", "\x03Xi4i8", "\x05i16 j", "\x01!17" });
 
 // Decompressing any bytes never crashes, and every codec gives back what
