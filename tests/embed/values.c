@@ -66,7 +66,7 @@ int main(void) {
   CHECK(bytes != NULL && len == 4 && memcmp(bytes, raw, 4) == 0);
   bytes[2] = 0x20; /* vectors are mutable in place */
   CHECK_OK(L, lus_setglobal(L, "v"));
-  CHECK_OK(L, lus_dostring(L, "return v:get(2), #v"));
+  CHECK_OK(L, lus_dostring(L, "return v:get(3), #v"));
   CHECK(lus_tointeger(L, 1, NULL) == 0x20);
   CHECK(lus_tointeger(L, 2, NULL) == 4);
   lus_settop(L, 0);
