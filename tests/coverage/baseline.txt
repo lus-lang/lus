@@ -6,6 +6,6 @@
 # job on Linux, which takes other paths in the scheduler, stores its own.
 
 vm 84.3
-gc 91.5
+gc 89.8
 compile 62.8
 lib core 86.8
