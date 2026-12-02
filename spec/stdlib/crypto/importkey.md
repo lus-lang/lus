@@ -34,14 +34,15 @@ It has two methods.
 
 Data that is not a key raises `invalid key`. An encrypted PEM key raises `encrypted keys are not supported`. Another algorithm, curve, or PEM label raises `unsupported key type`. An RSA modulus of another size raises `RSA keys must have 2048, 3072, or 4096 bits`. A JWK whose public part does not match its private part raises `public and private parts of the key do not match`. A string that is neither PEM nor JSON raises `bad argument #1 to 'importkey' (PEM text or JWK expected)`. A JWK member that is not a string raises `bad argument #1 to 'importkey' (JWK member 'n' must be a string)`.
 
-The following example reads an Ed25519 key from RFC 8410 and writes its public half as PEM and as a JWK.
+The following example reads the Ed25519 key of RFC 8410 as a JWK and writes its public half as PEM and as a JWK.
 
 ```lus
-local key = crypto.importkey([[
------BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC
------END PRIVATE KEY-----
-]])
+local key = crypto.importkey({
+    kty = "OKP",
+    crv = "Ed25519",
+    d = "1O5y2_kTWErVttjx92n4rTr-fCjL8dT74Jeoj0R1WEI",
+    x = "Gb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE",
+})
 print(key.type, key.private)  --> ed25519  true
 io.write(key:public():export())
 --> -----BEGIN PUBLIC KEY-----
