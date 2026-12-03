@@ -29,10 +29,17 @@ fn hasSeparator(v: []const u8) bool {
 /// `custom` capability. `ctx` is the context given at registration.
 pub const Matcher = *const fn (ctx: ?*anyopaque, granted: []const u8, requested: []const u8) bool;
 
+/// A part of a capability whose values have their own kind.
+pub const SubKind = struct { sub: []const u8, kind: Kind };
+
 pub const Capability = struct {
     name: []const u8,
     subs: []const []const u8 = &.{},
     kind: Kind,
+    /// Parts whose values have a kind of their own. A grant of such a part
+    /// matches by that kind, and a grant of the base covers the part only
+    /// without a value, since the values of the base name other things.
+    sub_kinds: []const SubKind = &.{},
     match: ?Matcher = null,
     ctx: ?*anyopaque = null,
     /// Set when the registry owns `name` and `subs` and frees them with
@@ -52,7 +59,10 @@ pub const RequestHook = struct {
 /// `define`.
 const builtin_caps = [_]Capability{
     .{ .name = "fs", .subs = &.{ "read", "write", "exec" }, .kind = .path },
-    .{ .name = "network", .subs = &.{ "tcp", "udp", "http", "tls", "server" }, .kind = .host },
+    .{ .name = "network", .subs = &.{ "tcp", "udp", "http", "tls", "server", "unix", "fd" }, .kind = .host, .sub_kinds = &.{
+        .{ .sub = "unix", .kind = .path },
+        .{ .sub = "fd", .kind = .pattern },
+    } },
     .{ .name = "exec", .kind = .program },
     .{ .name = "env", .subs = &.{ "read", "write" }, .kind = .pattern },
     .{ .name = "load", .kind = .none },
@@ -862,6 +872,26 @@ fn programPathMatches(granted: []const u8, resolved: []const u8, rules: PathRule
     return false;
 }
 
+/// Whether the part named in `perm` has values of its own kind.
+fn hasSubKind(cap: Capability, perm: []const u8) bool {
+    const sub = split(perm)[1];
+    if (sub.len == 0) return false;
+    for (cap.sub_kinds) |sk| if (std.mem.eql(u8, sk.sub, sub)) return true;
+    return false;
+}
+
+/// The kind of the value `val` of `perm`. A part may have a kind of its
+/// own (`Capability.sub_kinds`). A path value that starts with `@` names
+/// an abstract socket address, which matches as a pattern.
+pub fn kindFor(cap: Capability, perm: []const u8, val: ?[]const u8) Kind {
+    const sub = split(perm)[1];
+    for (cap.sub_kinds) |sk| if (sub.len > 0 and std.mem.eql(u8, sk.sub, sub)) {
+        if (sk.kind == .path) if (val) |v| if (v.len > 0 and v[0] == '@') return .pattern;
+        return sk.kind;
+    };
+    return cap.kind;
+}
+
 fn valueMatches(cap: Capability, granted: []const u8, requested: []const u8, canon_req: ?[]const u8) bool {
     return switch (cap.kind) {
         .none => true,
@@ -892,7 +922,11 @@ fn setAllows(g: *Global, s: *Set, perm: []const u8, requested: ?[]const u8) bool
 fn setAllowsMode(g: *Global, s: *Set, perm: []const u8, requested: ?[]const u8, follow: bool) bool {
     const parts = split(perm);
     const base = parts[0];
-    const cap = findCap(g, base) orelse return false;
+    const found = findCap(g, base) orelse return false;
+    // A part with values of its own kind matches them by that kind.
+    var cap = found;
+    cap.kind = kindFor(found, perm, requested);
+    const own_kind = hasSubKind(found, perm);
     if (allRejected(s)) return false;
     if (s.find(perm)) |e| if (e.rejected) return false;
     if (s.find(base)) |e| if (e.rejected) return false;
@@ -917,6 +951,7 @@ fn setAllowsMode(g: *Global, s: *Set, perm: []const u8, requested: ?[]const u8, 
         if (ci == 1 and std.mem.eql(u8, perm, base)) break;
         const e = s.find(name) orelse continue;
         if (e.unrestricted) return true;
+        if (ci == 1 and own_kind) continue;
         const req = requested orelse {
             // A value-restricted grant allows checks that name no value.
             if (e.values.items.len > 0) return true;
@@ -1054,7 +1089,10 @@ fn ceilingCoversValue(g: *Global, ceil: *Set, name: []const u8, val: []const u8)
     if (allRejected(ceil)) return false;
     const parts = split(name);
     const base = parts[0];
-    const cap = findCap(g, base) orelse return false;
+    const found = findCap(g, base) orelse return false;
+    var cap = found;
+    cap.kind = kindFor(found, name, val);
+    const own_kind = hasSubKind(found, name);
     // A matcher of an extension reads values in its own way.
     if (cap.kind == .custom or cap.kind == .none) return setAllows(g, ceil, name, val);
     if (ceil.find(name)) |e| if (e.rejected) return false;
@@ -1075,6 +1113,7 @@ fn ceilingCoversValue(g: *Global, ceil: *Set, name: []const u8, val: []const u8)
         if (ci == 1 and std.mem.eql(u8, name, base)) break;
         const e = ceil.find(cand) orelse continue;
         if (e.unrestricted) return true;
+        if (ci == 1 and own_kind) continue;
         for (e.values.items) |cv| {
             const covers = switch (cap.kind) {
                 .path => pathPatternCovers(cv, stored.?, host_rules.windows),
@@ -1178,7 +1217,7 @@ pub fn apply(l: *Thread, spec: []const u8, from_host: bool) Error!GrantResult {
         // A relative path without a leading `./`, such as `data/*` or
         // `tool.lus`, names the same place as `./data/*`. A value that starts
         // with a wildcard stays refused, since `*` spans separators.
-        if (cap.kind == .path) if (val) |v| {
+        if (kindFor(cap, name, val) == .path) if (val) |v| {
             if (!isPathValue(v, host_rules)) {
                 if (v[0] == '*' or v[0] == '?' or v[0] == '[') return l.raiseFmt("filesystem permission values must be an absolute path or a relative path that starts with a name (got '{s}')", .{v});
                 rel_buf = std.mem.concat(gpa, u8, &.{ "./", v }) catch return l.raiseMem();
@@ -1252,7 +1291,8 @@ fn record(l: *Thread, set: *Set, name: []const u8, val: ?[]const u8, reject: boo
     if (e.unrestricted) return;
     if (val) |v| {
         const cap = findCap(g, split(name)[0]);
-        const is_path = cap != null and (cap.?.kind == .path or (cap.?.kind == .program and hasSeparator(v)));
+        const kind = if (cap) |c| kindFor(c, name, v) else Kind.none;
+        const is_path = kind == .path or (kind == .program and hasSeparator(v));
         const stored = (if (is_path) canonicalPattern(g, v, false) else gpa.dupe(u8, v)) catch return l.raiseMem();
         const link: ?[]u8 = if (is_path) canonicalPattern(g, v, true) catch {
             gpa.free(stored);

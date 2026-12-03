@@ -79,6 +79,16 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
   - [`tcp_server.accepted`](/manual/api#tcp_server.accepted): Holds the accepted connections of the server as a coroutine.
   - [`tcp_server:getsockname`](/manual/api#tcp_server:getsockname): Returns the address and the port that the server is bound to.
   - [`udp_socket:getsockname`](/manual/api#udp_socket:getsockname): Returns the local address and port of the socket.
+- Added [Unix domain sockets](/manual/network#unix-domain-sockets) to the `network` library, with descriptors that travel between processes and the credentials of the peer.
+  - `network.unix.connect`: Connects to a stream, seqpacket, or datagram socket at a path.
+  - `network.unix.bind`: Creates a socket file with a chosen mode and listens on it.
+  - `network.unix.open`: Opens a datagram socket, bound to a path when one is given.
+  - `network.unix.pair`: Returns two sockets connected to each other.
+  - `unix_socket:sendfds`: Sends bytes together with open files and sockets.
+  - `unix_socket:takefds`: Returns the descriptors that arrived as fd handles.
+  - `unix_socket:getpeercred`: Returns the process id, the user id, and the group id of the peer.
+  - `network.fromfd`: Wraps an inherited socket descriptor, such as one that socket activation passes.
+  - `os.spawn`: Passes descriptors to a child at chosen numbers with the `fds` option, and sets `LISTEN_FDS` and `LISTEN_PID` with the `listen` option.
 - Added the [`stream`](/manual/network#streamed-bodies) option of `network.fetch`, which returns the response body as a coroutine that hands it over in parts.
 - Added [list values](/manual/network#responses) for the headers of a `network.serve` response and of a `network.fetch` request, which send one header line per element.
 - Added `os.spawn`, `os.signal`, `os.setenv`, and `os.pid`.
@@ -231,6 +241,7 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
   - `env:read`: Allows reading environment variables with `os.getenv`.
   - `env:write`: Allows setting and removing environment variables with `os.setenv`.
   - `network:server`: Allows serving HTTP with `network.serve`.
+- Added the [`network:unix` and `network:fd`](/manual/permissions#permission-names) permissions, which allow Unix domain sockets by path and the wrapping of inherited descriptors by number.
 - Added [program values](/manual/permissions#program-values) to the `exec` permission, which select the programs that `os.spawn` may start.
 - Added signature checks to [remote modules](/manual/guide#modules-from-the-network), so `lus` refuses a package of `atmosp.here` whose signature or content does not match.
 - Added signature and digest checks to [`lus version install`](/manual/releases#downloads), which verifies the Ed25519 signature of the release index and the SHA-256 digest of each archive.

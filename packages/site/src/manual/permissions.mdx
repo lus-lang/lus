@@ -68,6 +68,8 @@ The standard library checks the following permissions.
 | `network:tcp` | Connecting TCP sockets and binding TCP servers. |
 | `network:udp` | Opening, binding, and sending from UDP sockets. |
 | `network:server` | Serving HTTP with `network.serve`. |
+| `network:unix` | Connecting, binding, and sending to Unix domain sockets, and making socket pairs. |
+| `network:fd` | Wrapping an inherited descriptor with `network.fromfd`. |
 | `debug` | The functions of the `debug` library that read or change other functions, the registry, metatables, hooks, and user values, such as `debug.getlocal` and `debug.getregistry`. |
 
 Several functions check more than one permission.
@@ -141,6 +143,8 @@ pledge("network:udp=*.internal.test")
 ```
 
 Lus compares the value with the host exactly as the program wrote it. A grant for `127.0.0.1` therefore does not cover a request to `localhost`.
+
+The values of `network:unix` and `network:fd` follow other rules, because they name no host. A value of `network:unix` is the path of a socket, which matches under the rules of a filesystem value, so `network:unix=/run/app/*` covers the sockets in `/run/app`. A value that starts with `@` matches abstract addresses on Linux as a pattern, so `network:unix=@app.*` covers `@app.bus` and no path. A Unix socket without a name, from `network.unix.open()` or `network.unix.pair()`, requires any grant of `network:unix`. A value of `network:fd` is a pattern over the descriptor number, so `network:fd=3` lets `network.fromfd` wrap descriptor 3 alone. A grant of `network` with a value names hosts and covers neither part, while a grant of `network` without a value covers both.
 
 ### Environment values
 

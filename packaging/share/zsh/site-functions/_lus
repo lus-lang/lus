@@ -3,7 +3,7 @@
 # Completion of the lus command line for zsh.
 
 _lus_permissions() {
-    compadd -- fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug
+    compadd -- fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug
 }
 
 _lus_installed() {

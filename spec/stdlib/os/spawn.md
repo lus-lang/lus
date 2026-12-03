@@ -24,6 +24,8 @@ Starts a program without a shell and returns a process object, or `nil` and a me
 - `stdin`, `stdout`, and `stderr` each name what the stream of the child is connected to. `"inherit"`, the default, gives the child the stream of the program. `"pipe"` connects the stream to a pipe whose other end is a field of the process object. `"null"` connects it to the null device. An open file from `io.open` connects it to that file. `stderr` also accepts `"stdout"`, which sends the errors of the child wherever its output goes, into the same pipe when `stdout` is `"pipe"`.
 - `env` is a table of strings that replaces the environment of the child. Each variable in it needs the `env:write` permission for its name. Without the option the child receives the environment of the program, including the changes that `os.setenv` made.
 - `cwd` is the working directory of the child, which needs the `fs:read` permission.
+- `fds` is a table that maps descriptor numbers of the child, from 3 through 1023, to objects whose descriptors the child receives at those numbers: files of `io.open` and `os.spawn`, sockets and servers of the `network` library, and fd handles. The child inherits each one without close-on-exec, while the program keeps its own copy open. A socket in `fds` closes its own descriptor alone from then on, so the child keeps the connection when the program closes its copy. The table holds at most 64 entries. Windows raises `"option 'fds' of os.spawn is not available on Windows"`.
+- `listen` is a boolean. When it is `true`, the child receives the descriptors of `fds` as socket activation passes them, which needs the keys of `fds` to run from 3 without gaps. The child then finds the count of descriptors in the environment variable `LISTEN_FDS` and its own process id in `LISTEN_PID`, which the runtime sets after the child starts, and `LISTEN_FDNAMES` is left out. The option needs the `env:write` permission for `LISTEN_FDS` and `LISTEN_PID`.
 
 A program that runs under an `exec` permission with a value receives the variables that make a loader, a shell, or a language runtime load code exactly as the program started with them. They include `PATH`, `ENV`, `BASH_ENV`, `IFS`, `PYTHONPATH`, `NODE_OPTIONS`, every name that begins with `LD_` or `DYLD_`, and the names of exported shell functions. When the environment of the child holds another value for one of them, `os.spawn` raises `permission "exec" denied for 'NAME': the permission names this program, and the variable 'VAR' changes what it runs`. An `exec` permission without a value sets no such limit.
 
@@ -70,6 +72,20 @@ local output = p.stdout:read("a")
 coroutine.resume(reader)
 print(output:sub(1, -2), errors:sub(1, -2))      --> out  err
 print(select(4, coroutine.resume(p.exit)))   --> 0
+```
+
+The following POSIX example starts a child with one end of a socket pair as its descriptor 3, which the child wraps with [`network.fromfd`](/manual/api#network.fromfd).
+
+```lus nocheck
+pledge("exec", "network:unix", "env:write")
+local mine, theirs = network.unix.pair()
+local code = "local s <close> = network.fromfd(3) s:send(`LISTEN_FDS=$(os.getenv('LISTEN_FDS'))\\n`)"
+local p <close> = os.spawn({ arg[-1], "-Pnetwork:fd=3", "-Penv:read", "-e", code }, {
+    fds = { [3] = theirs },
+    listen = true,
+})
+theirs:close()
+print(vector.tostring(mine:receive()))  --> LISTEN_FDS=1
 ```
 
 [`os.execute`](/manual/api#os.execute) runs a command line in the system shell. [`os.signal`](/manual/api#os.signal) handles the signals that the program itself receives.
