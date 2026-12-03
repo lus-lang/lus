@@ -1,0 +1,265 @@
+-- Unix domain sockets: `network.unix`, descriptors carried with
+-- SCM_RIGHTS, peer credentials, `network.fromfd`, and the `fds` option
+-- of `os.spawn` (spec/stdlib/network/unix). Every socket file lives in
+-- the working directory, which the runner makes for this file alone.
+pledge("network:unix=./*", "network:unix=@lus-unix-test-*", "exec", "env", "fs")
+
+local windows = os.platform() == "windows"
+local linux = os.platform() == "linux"
+local lus_bin = os.getenv("LUS_EXE")
+
+local function text(v)
+    return vector.tostring(v)
+end
+
+local function posix_only()
+    if windows then
+        skip("Windows has Unix stream sockets alone")
+    end
+end
+
+local function linux_only()
+    if not linux then
+        skip("the feature exists on Linux alone")
+    end
+end
+
+local function stream_echo_between_coroutines_test()
+    local server <close> = network.unix.bind("echo.sock")
+    assert(server:getsockname():find("echo.sock", 1, true))
+
+    local echo = coroutine.detach(coroutine.create(function()
+        local conn <close> = server:accept()
+        local line = conn:receive()
+        conn:send(`echo: $(text(line))\n`)
+        return text(line)
+    end))
+
+    local client <close> = network.unix.connect("echo.sock")
+    assert(client:getpeername():find("echo.sock", 1, true))
+    client:send("hello\n")
+    assert(text(client:receive()) == "echo: hello")
+    local ok, got = coroutine.resume(echo)
+    assert(ok and got == "hello", got)
+end
+
+local function stream_sockets_share_the_methods_of_tcp_test()
+    local server <close> = network.unix.bind("ports.sock")
+    local client <close> = network.unix.connect("ports.sock")
+    local conn <close> = server:accept()
+    assert(tostring(conn):find("^unixsocket"))
+    coroutine.resume(client.output, "one\ntwo\n")
+    assert(text(select(2, coroutine.resume(conn.input))) == "one")
+    assert(text(conn:receive(4)) == "two\n")
+    conn:settimeout(0)
+    local data, err = conn:receive()
+    assert(data == nil and err.code == "timeout", tostring(err))
+end
+
+local function server_removes_its_socket_file_test()
+    do
+        local server <close> = network.unix.bind("gone.sock")
+        assert(fs.type("gone.sock") ~= nil)
+    end
+
+    assert(not catch fs.type("gone.sock"))
+end
+
+local function bind_sets_the_mode_of_the_socket_file_test()
+    posix_only()
+    local mode = tonumber("600", 8)
+    local server <close> = network.unix.bind("mode.sock", { mode = mode })
+    assert(fs.stat("mode.sock").mode & tonumber("777", 8) == mode)
+end
+
+local function datagram_round_trip_returns_the_sender_path_test()
+    posix_only()
+    local a <close> = network.unix.open("a.sock")
+    local b <close> = network.unix.open("b.sock")
+    assert(a:sendto("ping", "b.sock") == 4)
+    local data, sender, fds = b:receive()
+    assert(text(data) == "ping" and sender == "a.sock" and fds == nil, sender)
+    local anonymous <close> = network.unix.open()
+    anonymous:sendto("pong", "b.sock")
+    data, sender = b:receive()
+    assert(text(data) == "pong" and sender == nil)
+end
+
+local function a_descriptor_crosses_a_stream_pair_test()
+    posix_only()
+    local left, right = network.unix.pair()
+    local out <close> = io.open("data.txt", "w")
+    out:write("through the socket")
+    out:close()
+    local file <close> = io.open("data.txt")
+    assert(left:sendfds("x", { file }) == 1)
+    assert(text(right:receive(1)) == "x")
+    local fds = right:takefds()
+    assert(#fds == 1 and type(fds[1]:fileno()) == "number")
+    local copy <close> = fds[1]:file("r")
+    assert(copy:read("a") == "through the socket")
+    assert(#right:takefds() == 0)
+end
+
+local function a_descriptor_crosses_a_path_socket_test()
+    posix_only()
+    local server <close> = network.unix.bind("fds.sock")
+    local client <close> = network.unix.connect("fds.sock")
+    local conn <close> = server:accept()
+    local a, b = network.unix.pair()
+    client:sendfds("hello\n", { a })
+    assert(text(conn:receive()) == "hello")
+    local passed <close> = conn:takefds(1)[1]:socket()
+    passed:send("over the passed socket\n")
+    assert(text(b:receive()) == "over the passed socket")
+end
+
+local function datagrams_carry_descriptors_test()
+    posix_only()
+    local a, b = network.unix.pair("datagram")
+    local out <close> = io.open("note.txt", "w")
+    out:write("note")
+    out:close()
+    local file <close> = io.open("note.txt")
+    a:send("with a file", { file })
+    local data, sender, fds = b:receive()
+    assert(text(data) == "with a file" and sender == nil and #fds == 1)
+    local copy <close> = fds[1]:file()
+    assert(copy:read("a") == "note")
+end
+
+local function unclaimed_descriptors_close_with_the_socket_test()
+    posix_only()
+    local left, right = network.unix.pair()
+    local kept, sent = network.unix.pair()
+    left:sendfds("x", { sent })
+    sent:close()
+    right:receive(1)
+    -- The queue of `right` holds the last descriptor of the other end of
+    -- `kept`, so closing `right` ends that connection.
+    right:close()
+    kept:settimeout(5)
+    local data, err = kept:receive("*a")
+    assert(data and #data == 0, tostring(err))
+end
+
+local function peer_credentials_match_this_process_test()
+    posix_only()
+
+    local function id(flag)
+        local p <close> = os.spawn({ "id", flag }, { stdout = "pipe" })
+        return tonumber(p.stdout:read("a"):match("%d+"))
+    end
+
+    local left, right = network.unix.pair()
+    local pid, uid, gid = left:getpeercred()
+    assert(pid == os.pid(), pid)
+    assert(uid == id("-u") and gid == id("-g"))
+    right:close()
+    local server <close> = network.unix.bind("cred.sock")
+    local client <close> = network.unix.connect("cred.sock")
+    local conn <close> = server:accept()
+    assert(conn:getpeercred() == os.pid())
+end
+
+local function seqpacket_keeps_message_boundaries_test()
+    linux_only()
+    local server <close> = network.unix.bind("seq.sock", { type = "seqpacket" })
+    local client <close> = network.unix.connect("seq.sock", { type = "seqpacket" })
+    local conn <close> = server:accept()
+    client:send("first")
+    client:send("second")
+    assert(text(conn:receive()) == "first")
+    assert(text(conn:receive()) == "second")
+end
+
+local function abstract_addresses_need_no_file_test()
+    linux_only()
+    local server <close> = network.unix.bind("@lus-unix-test-abstract")
+    local client <close> = network.unix.connect("@lus-unix-test-abstract")
+    local conn <close> = server:accept()
+    assert(server:getsockname() == "@lus-unix-test-abstract")
+    client:send("x\n")
+    assert(text(conn:receive()) == "x")
+end
+
+local function a_child_receives_a_socket_at_a_chosen_number_test()
+    posix_only()
+    local mine, theirs = network.unix.pair()
+    local code = 'local s <close> = network.fromfd(3) s:send(`$(os.getenv("LISTEN_FDS")) $(os.getenv("LISTEN_PID") == tostring(os.pid()))\\n`)'
+    local p <close> = os.spawn({ lus_bin, "-Pnetwork:fd=3", "-Penv:read", "-e", code }, {
+        fds = { [3] = theirs },
+        listen = true,
+    })
+    theirs:close()
+    assert(text(mine:receive()) == "1 true")
+    assert(select(4, coroutine.resume(p.exit)) == 0)
+end
+
+local function received_descriptors_close_on_exec_test()
+    posix_only()
+    local left, right = network.unix.pair()
+    local out <close> = io.open("cloexec.txt", "w")
+    left:sendfds("x", { out })
+    right:receive(1)
+    local fd = right:takefds()[1]
+    local code = `local ok = catch network.fromfd($(fd:fileno())) io.write(tostring(ok))`
+    local p <close> = os.spawn({ lus_bin, "-Pnetwork:fd", "-e", code }, { stdout = "pipe" })
+    assert(p.stdout:read("a") == "false")
+    fd:close()
+end
+
+local function permissions_bound_the_paths_test()
+    local ok, err = catch network.unix.bind("/lus-unix-test-elsewhere.sock")
+    assert(
+        not ok and tostring(err):find('permission "network:unix" denied', 1, true),
+        tostring(err)
+    )
+    ok, err = catch network.fromfd(0)
+    assert(not ok and tostring(err):find('permission "network:fd" denied', 1, true), tostring(err))
+
+    if linux then
+        ok, err = catch network.unix.connect("@other-abstract")
+        assert(not ok and tostring(err):find("denied", 1, true))
+    end
+
+    ok, err = catch network.unix.open(nil)
+    assert(ok, tostring(err))
+end
+
+local function a_child_without_the_permission_is_denied_test()
+    local code = 'local ok, err = catch network.unix.connect("x.sock") io.write(tostring(err))'
+    local p <close> = os.spawn({ lus_bin, "-Pnetwork:tcp", "-e", code }, { stdout = "pipe" })
+    assert(p.stdout:read("a"):find('permission "network:unix" denied', 1, true))
+end
+
+local function a_missing_path_is_refused_test()
+    local sock, err = network.unix.connect("missing.sock")
+    assert(sock == nil and err.code == "refused", tostring(err))
+    assert(tostring(err):find("cannot connect to missing.sock", 1, true))
+end
+
+local function a_bound_path_is_in_use_test()
+    local first <close> = network.unix.bind("twice.sock")
+    local second, err = network.unix.bind("twice.sock")
+    assert(second == nil and err.code == "address", tostring(err))
+end
+
+local function unsupported_types_raise_test()
+    assert(not catch network.unix.bind("x.sock", { type = "datagram" }))
+    assert(not catch network.unix.connect("x.sock", { type = "raw" }))
+    assert(not catch network.unix.bind("x.sock", { colour = 1 }))
+    assert(not catch network.unix.bind(""))
+
+    if not linux then
+        local ok, err = catch network.unix.bind("seq.sock", { type = "seqpacket" })
+        assert(not ok and tostring(err):find("available on", 1, true))
+        ok, err = catch network.unix.bind("@abstract")
+        assert(not ok and tostring(err):find("available on", 1, true))
+    end
+
+    if not windows then
+        local a <close> = network.unix.open()
+        assert(not catch a:send("no peer"))
+    end
+end

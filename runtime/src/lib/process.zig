@@ -40,6 +40,29 @@ pub const available = aux.can_spawn;
 
 const Pid = if (windows) std.os.windows.HANDLE else std.posix.pid_t;
 
+/// A descriptor that a child receives at a number of its choice
+/// (`fds` of `os.spawn`).
+const ChildFd = struct { target: i32, source: std.posix.fd_t };
+/// The most descriptors that `fds` passes to one child.
+const max_child_fds = 64;
+
+/// What `os.spawn` passes beside the standard streams: the descriptors of
+/// `fds`, and whether `listen` describes them to the child as socket
+/// activation does.
+const Extra = struct {
+    fds: []const ChildFd = &.{},
+    listen: bool = false,
+};
+
+/// The descriptor of a value that `fds` accepts: an open file, a socket
+/// of the network library, or an fd handle.
+fn fdOfValue(l: *Thread, v: Value) ?std.posix.fd_t {
+    if (comptime windows) return null;
+    if (@import("build_options").net) return @import("network.zig").unix.fdOf(l, v);
+    if (io_lib.fileOf(l, v)) |f| return f.handle;
+    return null;
+}
+
 const Process = struct {
     pid: Pid,
     /// The numeric id the system gives the process.
@@ -241,6 +264,44 @@ fn spawn(l: *Thread) Error!u32 {
         }
     }
     if (cwd) |dir| try pledge.require(l, "fs:read", dir);
+    var child_fds: [max_child_fds]ChildFd = undefined;
+    var extra: Extra = .{};
+    if (opts) |t| {
+        const f = try aux.getField(l, t, "fds");
+        if (!f.isNil()) {
+            if (f.tag != .table) return aux.argError(l, 2, "option 'fds' must be a table", .{});
+            if (windows) return l.raiseFmt("option 'fds' of os.spawn is not available on Windows", .{});
+            var n: usize = 0;
+            var key: Value = .nil;
+            while (table.next(f.as(Table), key) catch null) |kv| {
+                key = kv.key;
+                if (kv.key.tag != .integer or kv.key.asInt() < 3 or kv.key.asInt() > 1023) return aux.argError(l, 2, "the keys of option 'fds' must be integers from 3 through 1023", .{});
+                if (n == max_child_fds) return aux.argError(l, 2, "option 'fds' holds more than {d} descriptors", .{max_child_fds});
+                const src = fdOfValue(l, kv.val) orelse return aux.argError(l, 2, "option 'fds' must map each number to an open file, socket, or fd handle", .{});
+                child_fds[n] = .{ .target = @intCast(kv.key.asInt()), .source = src };
+                n += 1;
+            }
+            std.mem.sort(ChildFd, child_fds[0..n], {}, struct {
+                fn lt(_: void, a: ChildFd, b: ChildFd) bool {
+                    return a.target < b.target;
+                }
+            }.lt);
+            extra.fds = child_fds[0..n];
+        }
+        const ls = try aux.getField(l, t, "listen");
+        if (!ls.isNil()) {
+            if (ls.tag != .true and ls.tag != .false) return aux.argError(l, 2, "option 'listen' must be a boolean", .{});
+            if (ls.tag == .true) {
+                // Socket activation hands over the descriptors 3 to 2 + n.
+                for (extra.fds, 0..) |cf, pos| {
+                    if (cf.target != 3 + @as(i32, @intCast(pos))) return aux.argError(l, 2, "option 'listen' needs the keys of 'fds' to run from 3 without gaps", .{});
+                }
+                try pledge.require(l, "env:write", "LISTEN_FDS");
+                try pledge.require(l, "env:write", "LISTEN_PID");
+                extra.listen = true;
+            }
+        }
+    }
 
     // The program is looked up in the PATH of the environment the child
     // gets.
@@ -288,7 +349,7 @@ fn spawn(l: *Thread) Error!u32 {
         return 2;
     };
     out.flushAll(l.g);
-    return spawnResolved(l, exe, argv.items, cwd, if (env_map) |*m| m else os_lib.ownedEnviron(l.g), stdin_opt, stdout_opt, stderr_opt);
+    return spawnResolved(l, exe, argv.items, cwd, if (env_map) |*m| m else os_lib.ownedEnviron(l.g), stdin_opt, stdout_opt, stderr_opt, extra);
 }
 
 fn stdIo(s: Stream) std.process.SpawnOptions.StdIo {
@@ -323,7 +384,7 @@ const Ends = struct {
     stderr: ?std.Io.File = null,
 };
 
-fn spawnResolved(l: *Thread, exe: []const u8, argv: []const []const u8, cwd: ?[]const u8, env: ?*const std.process.Environ.Map, sin: Stream, sout: Stream, serr: Stream) Error!u32 {
+fn spawnResolved(l: *Thread, exe: []const u8, argv: []const []const u8, cwd: ?[]const u8, env: ?*const std.process.Environ.Map, sin: Stream, sout: Stream, serr: Stream, extra: Extra) Error!u32 {
     var ends: Ends = .{};
     var pid: Pid = undefined;
     var id: i64 = 0;
@@ -336,6 +397,14 @@ fn spawnResolved(l: *Thread, exe: []const u8, argv: []const []const u8, cwd: ?[]
         ends = r.ends;
         pid = r.process;
         id = r.id;
+    } else if (extra.fds.len > 0 or extra.listen) {
+        const r = posixFds.spawn(l.g.gpa, exe, argv, cwd, env, sin, sout, serr, extra) catch |e| switch (e) {
+            error.OutOfMemory => return l.raiseMem(),
+            else => return startError(l, exe, e),
+        };
+        ends = r.ends;
+        pid = r.pid;
+        id = pid;
     } else {
         const io = l.g.io;
         var so = if (sout == .stdout) unreachable else stdIo(sout);
@@ -393,6 +462,223 @@ fn spawnResolved(l: *Thread, exe: []const u8, argv: []const []const u8, cwd: ?[]
     }
     return pushProcess(l, pid, id, ends);
 }
+
+/// Starts a child that receives descriptors at numbers of its choice,
+/// which `std.process.spawn` cannot place. The parent prepares every
+/// allocation, then forks, and the child only makes system calls before
+/// it runs the program: it changes its directory, connects its standard
+/// streams, moves each descriptor to its number without close-on-exec,
+/// and writes its own pid into the environment when `listen` is set. A
+/// failure in the child reaches the parent through a pipe that closes on
+/// exec.
+const posixFds = if (windows) struct {} else struct {
+    const c = std.c;
+    const posix = std.posix;
+
+    const Result = struct { pid: posix.pid_t, ends: Ends };
+
+    /// The digits that the child writes its pid over.
+    const pid_room = 20;
+
+    fn cloexecPipe() ![2]posix.fd_t {
+        var fds: [2]c_int = undefined;
+        if (comptime builtin.os.tag == .linux) {
+            if (c.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.SystemResources;
+        } else {
+            if (c.pipe(&fds) != 0) return error.SystemResources;
+            for (fds) |fd| _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+        }
+        return fds;
+    }
+
+    fn closeAll(list: []const posix.fd_t) void {
+        for (list) |fd| if (fd >= 0) {
+            _ = c.close(fd);
+        };
+    }
+
+    fn spawn(gpa: std.mem.Allocator, exe: []const u8, argv: []const []const u8, cwd: ?[]const u8, env: ?*const std.process.Environ.Map, sin: Stream, sout: Stream, serr: Stream, extra: Extra) !Result {
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        const exe_z = try arena.dupeSentinel(u8, exe, 0);
+        const argv_z = try arena.allocSentinel(?[*:0]const u8, argv.len, null);
+        for (argv, 0..) |a, i| argv_z[i] = (try arena.dupeSentinel(u8, a, 0)).ptr;
+        const cwd_z: ?[*:0]const u8 = if (cwd) |d| (try arena.dupeSentinel(u8, d, 0)).ptr else null;
+
+        // The environment, with LISTEN_FDS and room for LISTEN_PID when
+        // `listen` is set.
+        var envp: std.ArrayList(?[*:0]const u8) = .empty;
+        var pid_slot: ?[*]u8 = null;
+        const skip = struct {
+            fn is(entry: []const u8, listen: bool) bool {
+                if (!listen) return false;
+                const name = entry[0 .. std.mem.indexOfScalar(u8, entry, '=') orelse entry.len];
+                return std.mem.eql(u8, name, "LISTEN_FDS") or std.mem.eql(u8, name, "LISTEN_PID") or std.mem.eql(u8, name, "LISTEN_FDNAMES");
+            }
+        };
+        if (env) |m| {
+            var it = m.iterator();
+            while (it.next()) |e| {
+                const entry = try std.mem.concatWithSentinel(arena, u8, &.{ e.key_ptr.*, "=", e.value_ptr.* }, 0);
+                if (skip.is(entry, extra.listen)) continue;
+                try envp.append(arena, entry.ptr);
+            }
+        } else {
+            var i: usize = 0;
+            while (c.environ[i]) |entry| : (i += 1) {
+                if (skip.is(std.mem.span(entry), extra.listen)) continue;
+                try envp.append(arena, entry);
+            }
+        }
+        if (extra.listen) {
+            try envp.append(arena, (try std.fmt.allocPrintSentinel(arena, "LISTEN_FDS={d}", .{extra.fds.len}, 0)).ptr);
+            const slot = try arena.allocSentinel(u8, "LISTEN_PID=".len + pid_room, 0);
+            @memcpy(slot[0.."LISTEN_PID=".len], "LISTEN_PID=");
+            @memset(slot["LISTEN_PID=".len..], 0);
+            pid_slot = slot.ptr + "LISTEN_PID=".len;
+            try envp.append(arena, slot.ptr);
+        }
+        const envp_z = try arena.allocSentinel(?[*:0]const u8, envp.items.len, null);
+        @memcpy(envp_z[0..envp.items.len], envp.items);
+
+        // Every descriptor the parent opens here closes on exec and closes
+        // in the parent once the child runs.
+        var opened: [3 + 3 + max_child_fds + 2]posix.fd_t = @splat(-1);
+        var nopen: usize = 0;
+        errdefer closeAll(opened[0..nopen]);
+        // The descriptors of `fds` move first above every target, so the
+        // move of one never overwrites the source of another.
+        var top_target: i32 = 2;
+        for (extra.fds) |cf| top_target = @max(top_target, cf.target);
+        var moved: [max_child_fds]posix.fd_t = undefined;
+        for (extra.fds, 0..) |cf, i| {
+            const d = c.fcntl(cf.source, c.F.DUPFD_CLOEXEC, @as(c_int, top_target + 1));
+            if (d < 0) return error.SystemResources;
+            moved[i] = d;
+            opened[nopen] = d;
+            nopen += 1;
+        }
+        // The standard streams: the descriptor that becomes each one, and
+        // the pipe end that the parent keeps.
+        var child_std: [3]posix.fd_t = .{ -1, -1, -1 };
+        var parent_end: [3]?posix.fd_t = .{ null, null, null };
+        var parent_open: [3]posix.fd_t = .{ -1, -1, -1 };
+        errdefer closeAll(&parent_open);
+        const streams = [3]Stream{ sin, sout, serr };
+        var dev_null: posix.fd_t = -1;
+        for (streams, 0..) |st, i| switch (st) {
+            .inherit => {},
+            .stdout => {},
+            .file => |f| child_std[i] = f.handle,
+            .null => {
+                if (dev_null < 0) {
+                    dev_null = c.open("/dev/null", .{ .ACCMODE = .RDWR, .CLOEXEC = true });
+                    if (dev_null < 0) return error.SystemResources;
+                    opened[nopen] = dev_null;
+                    nopen += 1;
+                }
+                child_std[i] = dev_null;
+            },
+            .pipe => {
+                const p = try cloexecPipe();
+                const mine = if (i == 0) p[1] else p[0];
+                const theirs = if (i == 0) p[0] else p[1];
+                parent_end[i] = mine;
+                parent_open[i] = mine;
+                opened[nopen] = theirs;
+                nopen += 1;
+                child_std[i] = theirs;
+            },
+        };
+        const err_pipe = try cloexecPipe();
+        opened[nopen] = err_pipe[0];
+        opened[nopen + 1] = err_pipe[1];
+        nopen += 2;
+
+        const rc = c.fork();
+        if (rc < 0) return error.SystemResources;
+        if (rc == 0) {
+            // The child. Only system calls from here on.
+            const ep = err_pipe[1];
+            if (cwd_z) |d| if (c.chdir(d) != 0) bail(ep);
+            for (child_std, 0..) |fd, i| if (fd >= 0) {
+                if (c.dup2(fd, @intCast(i)) < 0) bail(ep);
+            };
+            if (serr == .stdout and c.dup2(1, 2) < 0) bail(ep);
+            for (extra.fds, 0..) |cf, i| {
+                if (c.dup2(moved[i], cf.target) < 0) bail(ep);
+            }
+            if (pid_slot) |slot| writePid(slot, c.getpid());
+            _ = c.execve(exe_z, argv_z, envp_z);
+            bail(ep);
+        }
+        const pid: posix.pid_t = rc;
+        // The write end closes here, so the read sees the end once the
+        // child ran the program, or the errno of its failure first.
+        _ = c.close(err_pipe[1]);
+        opened[nopen - 1] = -1;
+        var code: c_int = 0;
+        const got = readFull(err_pipe[0], std.mem.asBytes(&code));
+        closeAll(opened[0..nopen]);
+        nopen = 0;
+        if (got == @sizeOf(c_int)) {
+            var status: c_int = 0;
+            _ = c.waitpid(pid, &status, 0);
+            return switch (@as(posix.E, @fromBackingInt(@intCast(code)))) {
+                .NOENT, .NOTDIR => error.FileNotFound,
+                .ACCES, .PERM => error.AccessDenied,
+                .NOEXEC => error.InvalidExe,
+                .NOMEM => error.SystemResources,
+                else => error.Unexpected,
+            };
+        }
+        const file = struct {
+            fn of(fd: ?posix.fd_t) ?std.Io.File {
+                return if (fd) |x| .{ .handle = x, .flags = .{ .nonblocking = false } } else null;
+            }
+        }.of;
+        return .{ .pid = pid, .ends = .{ .stdin = file(parent_end[0]), .stdout = file(parent_end[1]), .stderr = file(parent_end[2]) } };
+    }
+
+    fn readFull(fd: posix.fd_t, buf: []u8) usize {
+        var got: usize = 0;
+        while (got < buf.len) {
+            const n = c.read(fd, buf[got..].ptr, buf.len - got);
+            if (n < 0) {
+                if (posix.errno(n) == .INTR) continue;
+                break;
+            }
+            if (n == 0) break;
+            got += @intCast(n);
+        }
+        return got;
+    }
+
+    /// Writes the decimal digits of `pid` to `slot`.
+    fn writePid(slot: [*]u8, pid: posix.pid_t) void {
+        var digits: [pid_room]u8 = undefined;
+        var n: usize = 0;
+        var v: u64 = @intCast(@max(pid, 0));
+        while (true) {
+            digits[n] = @intCast('0' + v % 10);
+            n += 1;
+            v /= 10;
+            if (v == 0 or n == digits.len) break;
+        }
+        for (0..n) |i| slot[i] = digits[n - 1 - i];
+        slot[n] = 0;
+    }
+
+    /// Reports the errno of a failed call to the parent and ends the
+    /// child.
+    fn bail(ep: posix.fd_t) noreturn {
+        const code: c_int = @backingInt(posix.errno(@as(c_int, -1)));
+        _ = c.write(ep, std.mem.asBytes(&code), @sizeOf(c_int));
+        c._exit(127);
+    }
+};
 
 fn pushProcess(l: *Thread, pid: Pid, id: i64, ends: Ends) Error!u32 {
     const mt = processMt(l);

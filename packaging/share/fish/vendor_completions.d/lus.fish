@@ -43,7 +43,7 @@ complete -c lus -n 'test (count (commandline -opc)) -eq 1' -a run -d 'run a scri
 complete -c lus -n '__lus_using run' -s e -x -d 'run the string stat as a chunk'
 complete -c lus -n '__lus_using run' -s i -d 'enter interactive mode after the script ends'
 complete -c lus -n '__lus_using run' -s l -x -d 'require the module mod into the global mod, or into g'
-complete -c lus -n '__lus_using run' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug' -d 'grant a permission to the script'
+complete -c lus -n '__lus_using run' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug' -d 'grant a permission to the script'
 complete -c lus -n '__lus_using run' -s F -l flag -x -d 'define a build flag'
 complete -c lus -n '__lus_using run' -l include -r -F -d 'compile a module file or directory at startup for require'
 complete -c lus -n '__lus_using run' -l readonly-env -d 'make the globals and the library tables readonly once the script starts'
@@ -71,7 +71,7 @@ complete -c lus -n '__lus_using test' -l doc -d 'run the lus code blocks of Mark
 complete -c lus -n '__lus_using test' -s v -d 'list the skipped tests of passing files too'
 complete -c lus -n '__lus_using test' -l json -d 'print one JSON record per test'
 complete -c lus -n '__lus_using test' -l jobs -x -d 'run at most N files at once'
-complete -c lus -n '__lus_using test' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug' -d 'grant a permission to every test file'
+complete -c lus -n '__lus_using test' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug' -d 'grant a permission to every test file'
 complete -c lus -n '__lus_using test' -l timeout -x -d 'stop a file that writes no output for S seconds (default 60)'
 complete -c lus -n '__lus_using test' -l file-timeout -x -d 'stop a file that runs longer than S seconds in all'
 complete -c lus -n '__lus_using test' -s h -l help -d 'print this help and exit'
@@ -108,7 +108,7 @@ complete -c lus -n '__lus_using ast' -s h -l help -d 'print this help and exit'
 # lus build
 complete -c lus -n 'test (count (commandline -opc)) -eq 1' -a build -d 'bundle a script and its modules into a standalone executable'
 complete -c lus -n '__lus_using build' -s o -r -F -d 'write the executable to FILE'
-complete -c lus -n '__lus_using build' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug' -d 'grant a permission every time the executable runs'
+complete -c lus -n '__lus_using build' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug' -d 'grant a permission every time the executable runs'
 complete -c lus -n '__lus_using build' -s F -l flag -x -d 'define a build flag for the bundled code'
 complete -c lus -n '__lus_using build' -l include -r -F -d 'bundle a module file or directory'
 complete -c lus -n '__lus_using build' -l aot -d 'compile the program to machine code from a training run'
@@ -126,14 +126,14 @@ complete -c lus -n 'test (count (commandline -opc)) -eq 1' -a compile -d 'compil
 complete -c lus -n '__lus_using compile' -s o -r -F -d 'write the chunk to FILE (default: the script with .lusc)'
 complete -c lus -n '__lus_using compile' -s s -l strip -d 'omit debug information'
 complete -c lus -n '__lus_using compile' -s F -l flag -x -d 'define a build flag, fixed in the chunk'
-complete -c lus -n '__lus_using compile' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug' -d 'grant a permission to the initializers of <meta> variables'
+complete -c lus -n '__lus_using compile' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug' -d 'grant a permission to the initializers of <meta> variables'
 complete -c lus -n '__lus_using compile' -s h -l help -d 'print this help and exit'
 
 # lus debug
 complete -c lus -n 'test (count (commandline -opc)) -eq 1' -a debug -d 'run a script under a debugger'
 complete -c lus -n '__lus_using debug' -l stdio -d 'speak the Debug Adapter Protocol on standard input and output (default)'
 complete -c lus -n '__lus_using debug' -l port -x -d 'accept one client on 127.0.0.1:N'
-complete -c lus -n '__lus_using debug' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug' -d 'grant a permission to the program'
+complete -c lus -n '__lus_using debug' -s P -l pledge -x -a 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug' -d 'grant a permission to the program'
 complete -c lus -n '__lus_using debug' -s h -l help -d 'print this help and exit'
 
 # lus help

@@ -61,7 +61,7 @@ _lus() {
             return
             ;;
         run:-P | run:--pledge)
-            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug'
+            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug'
             return
             ;;
         run:-F | run:--flag)
@@ -93,7 +93,7 @@ _lus() {
             return
             ;;
         test:-P | test:--pledge)
-            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug'
+            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug'
             return
             ;;
         test:--timeout)
@@ -125,7 +125,7 @@ _lus() {
             return
             ;;
         build:-P | build:--pledge)
-            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug'
+            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug'
             return
             ;;
         build:-F | build:--flag)
@@ -161,7 +161,7 @@ _lus() {
             return
             ;;
         compile:-P | compile:--pledge)
-            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug'
+            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug'
             return
             ;;
         debug:--port)
@@ -169,7 +169,7 @@ _lus() {
             return
             ;;
         debug:-P | debug:--pledge)
-            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server exec env env:read env:write load ffi worker debug'
+            _lus_value words 'fs fs:read fs:write fs:exec network network:tcp network:udp network:http network:tls network:server network:unix network:fd exec env env:read env:write load ffi worker debug'
             return
             ;;
         help:-s | help:--search)

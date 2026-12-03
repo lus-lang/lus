@@ -9,7 +9,7 @@ $lusCommands = [ordered]@{
             @{ Names = @('-e'); Summary = 'run the string stat as a chunk'; Value = @{ Kind = 'text'; Values = @() } }
             @{ Names = @('-i'); Summary = 'enter interactive mode after the script ends'; Value = $null }
             @{ Names = @('-l'); Summary = 'require the module mod into the global mod, or into g'; Value = @{ Kind = 'text'; Values = @() } }
-            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to the script'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
+            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to the script'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'network:unix', 'network:fd', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
             @{ Names = @('-F', '--flag'); Summary = 'define a build flag'; Value = @{ Kind = 'text'; Values = @() } }
             @{ Names = @('--include'); Summary = 'compile a module file or directory at startup for require'; Value = @{ Kind = 'path'; Values = @() } }
             @{ Names = @('--readonly-env'); Summary = 'make the globals and the library tables readonly once the script starts'; Value = $null }
@@ -42,7 +42,7 @@ $lusCommands = [ordered]@{
             @{ Names = @('-v'); Summary = 'list the skipped tests of passing files too'; Value = $null }
             @{ Names = @('--json'); Summary = 'print one JSON record per test'; Value = $null }
             @{ Names = @('--jobs'); Summary = 'run at most N files at once'; Value = @{ Kind = 'number'; Values = @() } }
-            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to every test file'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
+            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to every test file'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'network:unix', 'network:fd', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
             @{ Names = @('--timeout'); Summary = 'stop a file that writes no output for S seconds (default 60)'; Value = @{ Kind = 'number'; Values = @() } }
             @{ Names = @('--file-timeout'); Summary = 'stop a file that runs longer than S seconds in all'; Value = @{ Kind = 'number'; Values = @() } }
             @{ Names = @('-h', '--help'); Summary = 'print this help and exit'; Value = $null }
@@ -104,7 +104,7 @@ $lusCommands = [ordered]@{
         Summary = 'bundle a script and its modules into a standalone executable'
         Options = @(
             @{ Names = @('-o'); Summary = 'write the executable to FILE'; Value = @{ Kind = 'file'; Values = @() } }
-            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission every time the executable runs'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
+            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission every time the executable runs'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'network:unix', 'network:fd', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
             @{ Names = @('-F', '--flag'); Summary = 'define a build flag for the bundled code'; Value = @{ Kind = 'text'; Values = @() } }
             @{ Names = @('--include'); Summary = 'bundle a module file or directory'; Value = @{ Kind = 'path'; Values = @() } }
             @{ Names = @('--aot'); Summary = 'compile the program to machine code from a training run'; Value = $null }
@@ -127,7 +127,7 @@ $lusCommands = [ordered]@{
             @{ Names = @('-o'); Summary = 'write the chunk to FILE (default: the script with .lusc)'; Value = @{ Kind = 'file'; Values = @() } }
             @{ Names = @('-s', '--strip'); Summary = 'omit debug information'; Value = $null }
             @{ Names = @('-F', '--flag'); Summary = 'define a build flag, fixed in the chunk'; Value = @{ Kind = 'text'; Values = @() } }
-            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to the initializers of <meta> variables'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
+            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to the initializers of <meta> variables'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'network:unix', 'network:fd', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
             @{ Names = @('-h', '--help'); Summary = 'print this help and exit'; Value = $null }
         )
         Positionals = @(@{ Kind = 'script'; Values = @(); Repeat = $false })
@@ -139,7 +139,7 @@ $lusCommands = [ordered]@{
         Options = @(
             @{ Names = @('--stdio'); Summary = 'speak the Debug Adapter Protocol on standard input and output (default)'; Value = $null }
             @{ Names = @('--port'); Summary = 'accept one client on 127.0.0.1:N'; Value = @{ Kind = 'number'; Values = @() } }
-            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to the program'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
+            @{ Names = @('-P', '--pledge'); Summary = 'grant a permission to the program'; Value = @{ Kind = 'permission'; Values = @('fs', 'fs:read', 'fs:write', 'fs:exec', 'network', 'network:tcp', 'network:udp', 'network:http', 'network:tls', 'network:server', 'network:unix', 'network:fd', 'exec', 'env', 'env:read', 'env:write', 'load', 'ffi', 'worker', 'debug') } }
             @{ Names = @('-h', '--help'); Summary = 'print this help and exit'; Value = $null }
         )
         Positionals = @(@{ Kind = 'script'; Values = @(); Repeat = $false }, @{ Kind = 'file'; Values = @(); Repeat = $true })
