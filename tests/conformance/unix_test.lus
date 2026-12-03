@@ -223,8 +223,11 @@ local function permissions_bound_the_paths_test()
         assert(not ok and tostring(err):find("denied", 1, true))
     end
 
-    ok, err = catch network.unix.open(nil)
-    assert(ok, tostring(err))
+    if not windows then
+        -- A socket without a name needs any grant of `network:unix`.
+        ok, err = catch network.unix.open(nil)
+        assert(ok, tostring(err))
+    end
 end
 
 local function a_child_without_the_permission_is_denied_test()
