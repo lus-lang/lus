@@ -373,8 +373,8 @@ local function ed25519_errors_test()
     end, "bad argument #1 to 'verify' %(32%-byte vector expected%)")
 
     raises(function()
-        crypto.sign(vector.create(32), "m", "RS256")
-    end, "bad argument #3 to 'sign' %(algorithm 'RS256' does not fit an Ed25519 key%)")
+        crypto.sign(vector.create(32), "m", "rs256")
+    end, "bad argument #3 to 'sign' %(algorithm 'rs256' does not fit an Ed25519 key%)")
 
     raises(function()
         crypto.verify(public, "m", vector.create(63))
@@ -864,13 +864,13 @@ local function rs256_jws_test()
     local key = crypto.importkey(rfc7515_rsa)
     assert(key.type == "rsa" and key.private and key.bits == 2048 and key.curve == nil)
     local input = `eyJhbGciOiJSUzI1NiJ9.$jws_payload`
-    local sig = crypto.sign(key, input, "RS256")
+    local sig = crypto.sign(key, input, "rs256")
     assert(string.transcode(sig, "binary", "base64url") == rs256_sig)
-    assert(crypto.verify(key:public(), input, sig, "RS256"))
-    assert(crypto.verify(key, input, sig, "RS256"))
-    assert(not crypto.verify(key, `$input.`, sig, "RS256"))
-    assert(not crypto.verify(key, input, sig, "PS256"))
-    assert(not crypto.verify(key, input, sig, "RS384"))
+    assert(crypto.verify(key:public(), input, sig, "rs256"))
+    assert(crypto.verify(key, input, sig, "rs256"))
+    assert(not crypto.verify(key, `$input.`, sig, "rs256"))
+    assert(not crypto.verify(key, input, sig, "ps256"))
+    assert(not crypto.verify(key, input, sig, "rs384"))
 end
 
 -- RFC 7515 appendix A.3: ECDSA signatures are randomized, so the example
@@ -883,13 +883,13 @@ local function es256_jws_test()
         y = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0",
         d = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI",
     })
-    assert(key.type == "ec" and key.curve == "P-256" and key.bits == nil)
+    assert(key.type == "ec" and key.curve == "p-256" and key.bits == nil)
     local input = `eyJhbGciOiJFUzI1NiJ9.$jws_payload`
     local sig = b64url(
         "DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q"
     )
     assert(crypto.verify(key:public(), input, sig))
-    assert(crypto.verify(key, input, sig, "ES256"))
+    assert(crypto.verify(key, input, sig, "es256"))
     assert(not crypto.verify(key, `$(input)x`, sig))
     local mine = crypto.sign(key, input)
     assert(#mine == 64)
@@ -904,7 +904,7 @@ local function eddsa_jws_test()
         d = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
         x = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
     })
-    assert(key.type == "ed25519" and key.curve == "Ed25519")
+    assert(key.type == "ed25519" and key.curve == "ed25519")
     local sig = crypto.sign(key, "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc")
     assert(
         hex(sig)
@@ -942,9 +942,9 @@ local openssl_cases = {
     { "rsa2048.pem", "rsa2048.pub", "rsa", 2048 },
     { "rsa2048.pkcs1.pem", "rsa2048.pkcs1.pub", "rsa", 2048 },
     { "rsa4096.pem", false, "rsa", 4096 },
-    { "ec256.pem", "ec256.pub", "ec", "P-256" },
-    { "ec256.sec1.pem", "ec256.pub", "ec", "P-256" },
-    { "ec384.pem", "ec384.pub", "ec", "P-384" },
+    { "ec256.pem", "ec256.pub", "ec", "p-256" },
+    { "ec256.sec1.pem", "ec256.pub", "ec", "p-256" },
+    { "ec384.pem", "ec384.pub", "ec", "p-384" },
 }
 
 local function openssl_test(private_name, public_name, kind, size)
@@ -962,7 +962,7 @@ local function openssl_test(private_name, public_name, kind, size)
 
     assert(crypto.importkey(tojson(key:export("jwk"))):export() == key:export())
     assert(key:public():export() == public:export())
-    local algs = kind == "rsa" and { "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" }
+    local algs = kind == "rsa" and { "rs256", "rs384", "rs512", "ps256", "ps384", "ps512" }
         or { nil }
 
     for i = 1, math.max(#algs, 1) do
@@ -980,7 +980,7 @@ local function openssl_signature_test()
             crypto.importkey(fixture("rsa2048.pub")),
             msg,
             fixture("ossl.ps256.sig", "rb"),
-            "PS256"
+            "ps256"
         )
     )
     assert(
@@ -988,7 +988,7 @@ local function openssl_signature_test()
             crypto.importkey(fixture("rsa3072.pub")),
             msg,
             fixture("ossl.rs384.sig", "rb"),
-            "RS384"
+            "rs384"
         )
     )
     assert(
@@ -996,7 +996,7 @@ local function openssl_signature_test()
             crypto.importkey(fixture("rsa3072.pub")),
             msg,
             fixture("ossl.rs384.sig", "rb"),
-            "PS384"
+            "ps384"
         )
     )
 end
@@ -1004,25 +1004,25 @@ end
 -- RSA-PSS draws a fresh salt, so two signatures differ and both verify.
 local function pss_randomized_test()
     local key = crypto.importkey(rfc7515_rsa)
-    local a, b = crypto.sign(key, "m", "PS256"), crypto.sign(key, "m", "PS256")
+    local a, b = crypto.sign(key, "m", "ps256"), crypto.sign(key, "m", "ps256")
     assert(not crypto.equal(a, b))
-    assert(crypto.verify(key, "m", a, "PS256") and crypto.verify(key, "m", b, "PS256"))
+    assert(crypto.verify(key, "m", a, "ps256") and crypto.verify(key, "m", b, "ps256"))
 end
 
 local function ec_keypair_test()
-    for _, curve in ipairs({ "P-256", "P-384" }) do
+    for _, curve in ipairs({ "p-256", "p-384" }) do
         local secret, public = crypto.keypair(curve)
         assert(secret.private and not public.private)
         assert(secret.curve == curve and public.curve == curve)
         assert(tostring(secret) == `crypto.key: $curve private`)
         local sig = crypto.sign(secret, "data")
-        assert(#sig == (curve == "P-256" and 64 or 96))
+        assert(#sig == (curve == "p-256" and 64 or 96))
         assert(crypto.verify(public, "data", sig))
-        assert(crypto.verify(public, "data", sig, curve == "P-256" and "ES256" or "ES384"))
+        assert(crypto.verify(public, "data", sig, curve == "p-256" and "es256" or "es384"))
     end
 
-    local a = crypto.keypair("P-256")
-    local b = crypto.keypair("P-256")
+    local a = crypto.keypair("p-256")
+    local b = crypto.keypair("p-256")
     assert(a:export() ~= b:export())
 end
 
@@ -1030,12 +1030,12 @@ end
 local function signature_flip_test()
     local keys = {
         crypto.importkey(rfc7515_rsa),
-        (crypto.keypair("P-256")),
+        (crypto.keypair("p-256")),
         crypto.importkey(ed_private),
     }
 
     for _, key in ipairs(keys) do
-        local alg = key.type == "rsa" and "PS256" or nil
+        local alg = key.type == "rsa" and "ps256" or nil
         local sig = crypto.sign(key, "flip", alg)
 
         for i = 1, #sig, 7 do
@@ -1120,22 +1120,22 @@ local function key_errors_test()
     end, "public and private parts of the key do not match")
 
     local rsa = crypto.importkey(rfc7515_rsa)
-    local ec = crypto.keypair("P-256")
+    local ec = crypto.keypair("p-256")
 
     raises(function()
         crypto.sign(rsa, "m")
     end, "bad argument #3 to 'sign' %(RSA key requires an algorithm%)")
 
     raises(function()
-        crypto.sign(rsa, "m", "ES256")
-    end, "bad argument #3 to 'sign' %(algorithm 'ES256' does not fit an RSA key%)")
+        crypto.sign(rsa, "m", "es256")
+    end, "bad argument #3 to 'sign' %(algorithm 'es256' does not fit an RSA key%)")
 
     raises(function()
-        crypto.sign(ec, "m", "ES384")
-    end, "algorithm 'ES384' does not fit a P%-256 key")
+        crypto.sign(ec, "m", "es384")
+    end, "algorithm 'es384' does not fit a P%-256 key")
 
     raises(function()
-        crypto.sign(rsa:public(), "m", "RS256")
+        crypto.sign(rsa:public(), "m", "rs256")
     end, "bad argument #1 to 'sign' %(private key expected%)")
 
     raises(function()
@@ -1151,8 +1151,8 @@ local function key_errors_test()
     end, "invalid option 'xml'")
 
     raises(function()
-        crypto.keypair("P-521")
-    end, "bad argument #1 to 'keypair' %(invalid option 'P%-521'%)")
+        crypto.keypair("p-521")
+    end, "bad argument #1 to 'keypair' %(invalid option 'p%-521'%)")
 
     assert(getmetatable(rsa) == false)
 end
@@ -1179,4 +1179,328 @@ local function random_large_test()
     end
 
     assert(zeros < 50, "too many zero bytes for random data")
+end
+
+-- ============================================================
+-- Post-quantum keys: ML-DSA-87 (FIPS 204) and ML-KEM-1024 (FIPS 203)
+-- ============================================================
+
+-- The NIST ACVP vectors in fixtures/crypto hold their bytes as base64.
+local function acvp(name)
+    return fromjson(fixture(`acvp-$name.json`))
+end
+
+local function b64(text)
+    return string.transcode(text, "base64", "binary")
+end
+
+-- ACVP keyGen: the key pair of a seed (FIPS 204, ML-DSA.KeyGen_internal).
+local function mldsa_acvp_keygen_test()
+    local keygen from acvp("ml-dsa-87")
+    local secret = crypto.importkey(b64(keygen.seed), "ml-dsa-87")
+    assert(secret.type == "ml-dsa-87" and secret.private and secret.curve == nil)
+    assert(crypto.equal(secret:public():export("raw"), b64(keygen.pk)))
+    assert(crypto.equal(secret:export("raw"), b64(keygen.seed)))
+end
+
+-- ACVP sigGen: a deterministic signature over the external interface with
+-- an empty context, made with an expanded private key.
+local function mldsa_acvp_siggen_test()
+    local siggen from acvp("ml-dsa-87")
+    local secret = crypto.importkey(b64(siggen.sk), "ml-dsa-87")
+    assert(secret.private)
+    assert(crypto.equal(secret:public():export("raw"), b64(siggen.pk)))
+    local message = b64(siggen.message)
+    local sig = crypto.sign(secret, message, nil, { deterministic = true })
+    assert(crypto.equal(sig, b64(siggen.signature)))
+    assert(crypto.equal(crypto.sign(secret, message, "ml-dsa-87", { deterministic = true }), sig))
+    assert(crypto.verify(secret:public(), message, sig))
+
+    -- The expanded key writes and reads back in every form it has.
+    assert(crypto.equal(secret:export("raw"), b64(siggen.sk)))
+    assert(crypto.importkey(secret:export()):export() == secret:export())
+    assert(crypto.equal(crypto.importkey(secret:export("der")):export("der"), secret:export("der")))
+
+    -- A hedged signature differs every time and verifies all the same.
+    local a, b = crypto.sign(secret, message), crypto.sign(secret, message)
+    assert(not crypto.equal(a, b) and not crypto.equal(a, sig))
+    assert(
+        crypto.verify(secret:public(), message, a) and crypto.verify(secret:public(), message, b)
+    )
+end
+
+-- ACVP sigVer: a signature whose commitment was modified fails.
+local function mldsa_acvp_sigver_test()
+    local sigver from acvp("ml-dsa-87")
+    assert(not sigver.testPassed)
+    local public = crypto.importkey(b64(sigver.pk), "ml-dsa-87")
+    assert(not public.private)
+    assert(not crypto.verify(public, b64(sigver.message), b64(sigver.signature)))
+end
+
+-- ACVP keyGen: the key pair of d and z (FIPS 203, ML-KEM.KeyGen_internal).
+local function mlkem_acvp_keygen_test()
+    local keygen from acvp("ml-kem-1024")
+    local seed = vector.create(64)
+    vector.copy(seed, 1, b64(keygen.d))
+    vector.copy(seed, 33, b64(keygen.z))
+    local secret = crypto.importkey(seed, "ml-kem-1024")
+    assert(secret.type == "ml-kem-1024" and secret.private and secret.curve == nil)
+    assert(crypto.equal(secret:public():export("raw"), b64(keygen.ek)))
+end
+
+-- ACVP encapsulation: the ciphertext and secret of a message m.
+local function mlkem_acvp_encapsulation_test()
+    local encapsulation from acvp("ml-kem-1024")
+    local public = crypto.importkey(b64(encapsulation.ek), "ml-kem-1024")
+    local ct, secret = crypto.encapsulate(public, b64(encapsulation.m))
+    assert(crypto.equal(ct, b64(encapsulation.c)))
+    assert(crypto.equal(secret, b64(encapsulation.k)))
+end
+
+-- ACVP decapsulation: a valid ciphertext gives its secret, and a modified
+-- one gives the implicit rejection secret of FIPS 203.
+local function mlkem_acvp_decapsulation_test()
+    local decapsulation from acvp("ml-kem-1024")
+
+    for _, case in ipairs(decapsulation) do
+        local secret = crypto.importkey(b64(case.dk), "ml-kem-1024")
+        assert(secret.private)
+        assert(crypto.equal(crypto.decapsulate(secret, b64(case.c)), b64(case.k)), case.reason)
+        assert(crypto.equal(secret:export("raw"), b64(case.dk)))
+    end
+
+    assert(decapsulation[1].testPassed and not decapsulation[2].testPassed)
+end
+
+-- ACVP key checks: a decapsulation key whose hash of the public key was
+-- modified, and an encapsulation key with an unreduced coefficient.
+local function mlkem_acvp_key_check_test()
+    local dkcheck, ekcheck from acvp("ml-kem-1024")
+
+    raises(function()
+        crypto.importkey(b64(dkcheck.dk), "ml-kem-1024")
+    end, "public and private parts of the key do not match")
+
+    raises(function()
+        crypto.importkey(b64(ekcheck.ek), "ml-kem-1024")
+    end, "invalid key")
+end
+
+-- Keys that OpenSSL 3.5 wrote: PKCS#8 in the seed form and in the form
+-- with both the seed and the expanded key, and SubjectPublicKeyInfo.
+local function pq_openssl_keys_test()
+    for _, alg in ipairs({ "mldsa87", "mlkem1024" }) do
+        local seed = crypto.importkey(fixture(`$alg.pem`))
+        local both = crypto.importkey(fixture(`$alg.both.pem`))
+        local public = crypto.importkey(fixture(`$alg.pub`))
+        assert(seed.private and both.private and not public.private)
+
+        -- The library writes the layouts of OpenSSL byte for byte.
+        assert(seed:export() == fixture(`$alg.pem`))
+        assert(both:export() == fixture(`$alg.pem`))
+        assert(public:export() == fixture(`$alg.pub`))
+        assert(seed:public():export() == fixture(`$alg.pub`))
+
+        for _, format in ipairs({ "pem", "der", "raw" }) do
+            local kind = seed.type
+
+            local read = format == "raw" and function(data)
+                return crypto.importkey(data, kind)
+            end or crypto.importkey
+
+            assert(read(seed:export(format)):export() == seed:export())
+            assert(read(public:export(format)):export() == public:export())
+        end
+    end
+end
+
+-- OpenSSL's deterministic ML-DSA-87 signature of msg.txt, and the shared
+-- secret of an ML-KEM-1024 ciphertext it encapsulated.
+local function pq_openssl_interop_test()
+    local msg = fixture("msg.txt")
+    local sig = fixture("ossl.mldsa87.sig", "rb")
+    local secret = crypto.importkey(fixture("mldsa87.pem"))
+    assert(crypto.verify(crypto.importkey(fixture("mldsa87.pub")), msg, sig))
+    assert(crypto.verify(secret, msg, sig, "ml-dsa-87"))
+    assert(crypto.equal(crypto.sign(secret, msg, nil, { deterministic = true }), sig))
+    local kem = crypto.importkey(fixture("mlkem1024.both.pem"))
+    local shared = crypto.decapsulate(kem, fixture("ossl.mlkem1024.ct", "rb"))
+    assert(crypto.equal(shared, fixture("ossl.mlkem1024.ss", "rb")))
+end
+
+local function mldsa_round_trip_test()
+    local secret, public = crypto.keypair("ml-dsa-87")
+    assert(tostring(secret) == "crypto.key: ml-dsa-87 private")
+    assert(tostring(public) == "crypto.key: ml-dsa-87 public")
+    assert(#secret:export("raw") == 32 and #public:export("raw") == 2592)
+    local sig = crypto.sign(secret, "release 2.0.0")
+    assert(#sig == 4627)
+    assert(crypto.verify(public, "release 2.0.0", sig))
+    assert(crypto.verify(secret, "release 2.0.0", sig, "ml-dsa-87"))
+
+    -- A wrong message, a wrong key, and a flipped bit each fail.
+    assert(not crypto.verify(public, "release 2.0.1", sig))
+    local _, other = crypto.keypair("ml-dsa-87")
+    assert(not crypto.verify(other, "release 2.0.0", sig))
+    local tampered = vector.clone(sig)
+    vector.set(tampered, 100, vector.get(tampered, 100) ~ 1)
+    assert(not crypto.verify(public, "release 2.0.0", tampered))
+    local short = vector.create(4626)
+    assert(not crypto.verify(public, "release 2.0.0", short))
+    assert(not crypto.verify(public, "release 2.0.0", "not a signature"))
+
+    -- Deterministic signatures repeat, and the seed recreates the key.
+    local d = crypto.sign(secret, "m", nil, { deterministic = true })
+    assert(crypto.equal(d, crypto.sign(secret, "m", nil, { deterministic = true })))
+    local again = crypto.importkey(secret:export("raw"), "ml-dsa-87")
+    assert(crypto.equal(crypto.sign(again, "m", nil, { deterministic = true }), d))
+    assert(crypto.equal(again:public():export("raw"), public:export("raw")))
+end
+
+local function mlkem_round_trip_test()
+    local secret, public = crypto.keypair("ml-kem-1024")
+    assert(tostring(secret) == "crypto.key: ml-kem-1024 private")
+    assert(#secret:export("raw") == 64 and #public:export("raw") == 1568)
+    local ct, shared = crypto.encapsulate(public)
+    assert(#ct == 1568 and #shared == 32)
+    assert(crypto.equal(crypto.decapsulate(secret, ct), shared))
+
+    -- A private key encapsulates to its own public key.
+    local ct2, shared2 = crypto.encapsulate(secret)
+    assert(crypto.equal(crypto.decapsulate(secret, ct2), shared2))
+    assert(not crypto.equal(ct, ct2) and not crypto.equal(shared, shared2))
+
+    -- The same message m gives the same ciphertext.
+    local m = crypto.random(32)
+    local a, sa = crypto.encapsulate(public, m)
+    local b, sb = crypto.encapsulate(public, m)
+    assert(crypto.equal(a, b) and crypto.equal(sa, sb))
+
+    -- A tampered ciphertext or another key gives a different secret, the
+    -- implicit rejection of FIPS 203.
+    local tampered = vector.clone(ct)
+    vector.set(tampered, 1, vector.get(tampered, 1) ~ 1)
+    assert(not crypto.equal(crypto.decapsulate(secret, tampered), shared))
+    local other = crypto.keypair("ml-kem-1024")
+    assert(not crypto.equal(crypto.decapsulate(other, ct), shared))
+end
+
+local function pq_errors_test()
+    local dsa = crypto.keypair("ml-dsa-87")
+    local kem, kem_public = crypto.keypair("ml-kem-1024")
+    local ec = crypto.keypair("p-256")
+    local rsa = crypto.importkey(fixture("rsa2048.pem"))
+
+    raises(function()
+        crypto.sign(kem, "m")
+    end, "bad argument #1 to 'sign' %(signature key expected%)")
+
+    raises(function()
+        crypto.verify(kem_public, "m", "sig")
+    end, "bad argument #1 to 'verify' %(signature key expected%)")
+
+    raises(function()
+        crypto.sign(dsa, "m", "eddsa")
+    end, "bad argument #3 to 'sign' %(algorithm 'eddsa' does not fit an ML%-DSA%-87 key%)")
+
+    raises(function()
+        crypto.sign(ec, "m", "ml-dsa-87")
+    end, "algorithm 'ml%-dsa%-87' does not fit a P%-256 key")
+
+    raises(function()
+        crypto.sign(dsa, "m", nil, { deterministic = 1 })
+    end, "bad argument #4 to 'sign' %(option 'deterministic' must be a boolean%)")
+
+    raises(function()
+        crypto.sign(rsa, "m", "ps256", { deterministic = true })
+    end, "bad argument #4 to 'sign' %(algorithm 'ps256' cannot sign deterministically%)")
+
+    raises(function()
+        crypto.sign(dsa, "m", nil, "deterministic")
+    end, "bad argument #4 to 'sign' %(table expected")
+
+    -- Encapsulation takes ML-KEM keys, and decapsulation a private one.
+    raises(function()
+        crypto.encapsulate(dsa)
+    end, "bad argument #1 to 'encapsulate' %(ML%-KEM key expected%)")
+
+    raises(function()
+        crypto.encapsulate(crypto.random(1568))
+    end, "bad argument #1 to 'encapsulate' %(crypto.key expected")
+
+    raises(function()
+        crypto.encapsulate(kem_public, crypto.random(31))
+    end, "bad argument #2 to 'encapsulate' %(32%-byte vector expected%)")
+
+    raises(function()
+        crypto.decapsulate(kem_public, vector.create(1568))
+    end, "bad argument #1 to 'decapsulate' %(private key expected%)")
+
+    raises(function()
+        crypto.decapsulate(kem, vector.create(1567))
+    end, "bad argument #2 to 'decapsulate' %(1568%-byte vector expected%)")
+
+    -- Raw keys of the wrong length, the wrong type, or no raw form.
+    raises(function()
+        crypto.importkey(vector.create(33), "ml-dsa-87")
+    end, "bad argument #1 to 'importkey' %(vector of 32, 2592, or 4896 bytes expected%)")
+
+    raises(function()
+        crypto.importkey(vector.create(32), "ml-kem-1024")
+    end, "bad argument #1 to 'importkey' %(vector of 64, 1568, or 3168 bytes expected%)")
+
+    raises(function()
+        crypto.importkey("seed", "ml-dsa-87")
+    end, "bad argument #1 to 'importkey' %(vector expected")
+
+    raises(function()
+        crypto.importkey(vector.create(32), "rsa")
+    end, "bad argument #2 to 'importkey' %(invalid option 'rsa'%)")
+
+    raises(function()
+        rsa:export("raw")
+    end, "an RSA key has no raw form")
+
+    raises(function()
+        dsa:export("jwk")
+    end, "an ML%-DSA%-87 key has no JWK form")
+
+    -- An expanded key whose tr does not match its public key.
+    local expanded = crypto.importkey(b64(acvp("ml-dsa-87").siggen.sk), "ml-dsa-87"):export("raw")
+    local broken = vector.clone(expanded)
+    vector.set(broken, 70, vector.get(broken, 70) ~ 1)
+
+    raises(function()
+        crypto.importkey(broken, "ml-dsa-87")
+    end, "public and private parts of the key do not match")
+
+    -- A truncated key is no key. A key whose seed was changed no longer
+    -- matches its expanded key.
+    local der = crypto.importkey(fixture("mldsa87.both.pem")):export("der")
+    vector.resize(der, #der - 1)
+
+    raises(function()
+        crypto.importkey(der)
+    end, "invalid key")
+
+    local both = fixture("mldsa87.both.pem")
+    local der_bytes = string.transcode(
+        both:gsub("%-%-%-%-%-[^\n]*\n", ""):gsub("\n", ""),
+        "base64",
+        "binary"
+    )
+    -- The seed is the 32 bytes from position 31 on, after the headers of
+    -- the outer SEQUENCE, the version, the algorithm, the OCTET STRING, the
+    -- inner SEQUENCE, and the OCTET STRING of the seed.
+    vector.set(der_bytes, 31, vector.get(der_bytes, 31) ~ 1)
+
+    raises(function()
+        crypto.importkey(der_bytes)
+    end, "public and private parts of the key do not match")
+
+    -- Key type names are lowercase.
+    raises(function()
+        crypto.keypair("ML-DSA-87")
+    end, "bad argument #1 to 'keypair' %(invalid option 'ML%-DSA%-87'%)")
 end

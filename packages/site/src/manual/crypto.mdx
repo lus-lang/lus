@@ -3,7 +3,7 @@ order: 65
 title: Cryptography
 icon: key-round
 group: library
-shortdesc: "SHA-2 digests, HMAC, key derivation, AES-256-GCM, Ed25519, ECDSA, and RSA signatures, keys from PEM and JWK, Argon2id password hashing, secure random bytes, and UUIDs and ULIDs."
+shortdesc: "SHA-2 digests, HMAC, key derivation, AES-256-GCM, Ed25519, ECDSA, RSA, and ML-DSA-87 signatures, ML-KEM-1024 key exchange, keys from PEM and JWK, Argon2id password hashing, secure random bytes, and UUIDs and ULIDs."
 ---
 
 The [`crypto`](/manual/api#crypto-library) library has the functions that programs need to check downloads, sign and verify data, sign and check tokens, encrypt secrets, store passwords, and make identifiers that no one can guess. Every function computes with values the program already holds, so the library requires no [permission](/manual/permissions).
@@ -116,7 +116,7 @@ print(crypto.verify(restored, "hello", signature))  --> true
 
 ### Keys from other systems
 
-Identity providers, cloud services, and certificate tools hand out RSA and ECDSA keys as PEM text or as JSON Web Keys. [`crypto.importkey`](/manual/api#crypto.importkey) reads either form and returns a key object. `crypto.sign` and `crypto.verify` take a key object and the name of a JSON Web Signature algorithm: `"RS256"` and `"PS256"` for RSA, `"ES256"` for P-256, and the variants with SHA-384 and SHA-512. An EC or Ed25519 key implies its algorithm. An RSA key signs in two ways, so it needs the name.
+Identity providers, cloud services, and certificate tools hand out RSA and ECDSA keys as PEM text or as JSON Web Keys. [`crypto.importkey`](/manual/api#crypto.importkey) reads either form and returns a key object. `crypto.sign` and `crypto.verify` take a key object and the name of a JSON Web Signature algorithm in lowercase: `"rs256"` and `"ps256"` for RSA, `"es256"` for P-256, and the variants with SHA-384 and SHA-512. A token header names its algorithm in uppercase, as in `"ES256"`, so a program passes `header.alg:lower()`. An EC or Ed25519 key implies its algorithm. An RSA key signs in two ways, so it needs the name.
 
 The following program checks a token signature against a key that a provider published as a JWK, then signs a new token with a P-256 key of its own.
 
@@ -135,14 +135,36 @@ local sig = string.transcode(
     "base64url",
     "binary"
 )
-print(crypto.verify(published, input, sig, "ES256"))  --> true
+print(crypto.verify(published, input, sig, "es256"))  --> true
 
-local mine = crypto.keypair("P-256")
+local mine = crypto.keypair("p-256")
 local token_sig = crypto.sign(mine, "eyJhbGciOiJFUzI1NiJ9.e30")
 print(#token_sig)  --> 64
 ```
 
 `key:export()` writes a key back as PEM and `key:export("jwk")` as a JWK table. `key:public()` gives the half to publish. The library reads RSA keys of 2048, 3072, and 4096 bits but makes none. `openssl genpkey` makes them. A new key is better as Ed25519 or P-256 in any case.
+
+### Post-quantum signatures
+
+A large quantum computer could compute the secret key of an Ed25519, ECDSA, or RSA key from its public key. Signatures that must stay trustworthy for decades, such as those on the packages of an operating system, therefore use a scheme that resists such a computer. The library has ML-DSA-87 of FIPS 204, the strongest parameter set of the lattice signature scheme that NIST standardized, which the CNSA 2.0 suite of the NSA requires for software signing.
+
+`crypto.keypair("ml-dsa-87")` returns a secret key and a public key as key objects, which `crypto.sign` and `crypto.verify` take like any other key. The keys and signatures are much larger than those of Ed25519: a public key is 2592 bytes and a signature 4627 bytes. The secret key is a seed of 32 bytes, which `key:export("raw")` returns.
+
+The following program signs a package index, publishes the public key as PEM, and checks the signature with the key read back.
+
+```lus
+global crypto, print
+
+local secret, public = crypto.keypair("ml-dsa-87")
+local index = '{"packages":["lus","atmos"]}'
+local signature = crypto.sign(secret, index)
+print(#signature)  --> 4627
+
+local published = public:export()
+print(crypto.verify(crypto.importkey(published), index, signature))  --> true
+```
+
+A signature mixes fresh random bytes into its computation, so two signatures of one message differ. `{ deterministic = true }` as the fourth argument of `crypto.sign` makes the signature depend only on the key and the message, which known-answer tests need. Keys in PEM and DER use the layouts that OpenSSL writes, so keys move between the two in either direction.
 
 ## Key derivation
 
@@ -180,6 +202,29 @@ print(crypto.decrypt("aes-256-gcm", key, nonce, ct, tag))  --> nil
 ```
 
 An optional last argument names data that the tag covers without encrypting it, such as the name of the cookie, so a ciphertext moved to another cookie fails too.
+
+## Key exchange
+
+Encryption needs a key that both sides hold. A _key encapsulation mechanism_ gives a sender and a receiver the same fresh key without any shared secret beforehand. The receiver publishes a public key. The sender draws a random secret, encrypts it under that public key into a _ciphertext_, and sends the ciphertext. Only the receiver's secret key recovers the secret from it.
+
+The library has ML-KEM-1024 of FIPS 203, the post-quantum mechanism that NIST standardized, at the strength that CNSA 2.0 requires. `crypto.keypair("ml-kem-1024")` returns the two keys. [`crypto.encapsulate`](/manual/api#crypto.encapsulate) takes the public key and returns a ciphertext of 1568 bytes and a secret of 32 bytes. [`crypto.decapsulate`](/manual/api#crypto.decapsulate) takes the secret key and the ciphertext and returns the same secret, which is a key for `crypto.encrypt`.
+
+The following program sends a package to the holder of an ML-KEM-1024 key, encrypted under a fresh secret.
+
+```lus
+global crypto, print, vector
+
+local secret_key, public_key = crypto.keypair("ml-kem-1024")
+
+local ciphertext, key = crypto.encapsulate(public_key)
+local nonce = crypto.random(12)
+local body, tag = crypto.encrypt("aes-256-gcm", key, nonce, "package contents")
+
+local received = crypto.decapsulate(secret_key, ciphertext)
+print(vector.tostring(crypto.decrypt("aes-256-gcm", received, nonce, body, tag)))  --> package contents
+```
+
+A ciphertext that was changed on the way decapsulates to a different secret, which `crypto.decrypt` then rejects with `nil`. A key exchange proves nothing about the sender, so a sender who must be known also signs what they send.
 
 ## Passwords
 

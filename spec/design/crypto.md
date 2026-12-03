@@ -1,12 +1,12 @@
 # Cryptography
 
-The `crypto` library gives Lus programs the primitives that package signing, token signing, OAuth, database authentication, encrypted cookies, and password storage need: the SHA-2 hash functions SHA-256, SHA-384, and SHA-512, HMAC, PBKDF2 and HKDF, AES-256-GCM, Ed25519, ECDSA, and RSA signatures with keys from PEM, DER, and JWK, secure random bytes, constant-time comparison, and Argon2id password hashing. SHA-1 and MD5 exist for formats that require them. It also generates UUIDs and ULIDs. The runtime uses the same code to verify remote modules and Lus releases, which are signed with Ed25519 over SHA-256 digests.
+The `crypto` library gives Lus programs the primitives that package signing, token signing, OAuth, database authentication, encrypted cookies, and password storage need: the SHA-2 hash functions SHA-256, SHA-384, and SHA-512, HMAC, PBKDF2 and HKDF, AES-256-GCM, Ed25519, ECDSA, and RSA signatures with keys from PEM, DER, and JWK, the post-quantum ML-DSA-87 signatures and ML-KEM-1024 key encapsulation, secure random bytes, constant-time comparison, and Argon2id password hashing. SHA-1 and MD5 exist for formats that require them. It also generates UUIDs and ULIDs. The runtime uses the same code to verify remote modules and Lus releases, which are signed with Ed25519 over SHA-256 digests.
 
 Every primitive comes from Zig's `std.crypto`. The library adds argument checking, the conversion between Lus values and bytes, the key formats, the RSA signature encodings that std leaves private, and the text formats of UUIDs and ULIDs. The section on RSA describes the one place where the library composes std's arithmetic itself.
 
 ## Functions
 
-The library is the global table `crypto` with seventeen functions.
+The library is the global table `crypto` with the following functions.
 
 | Function | Result |
 |---|---|
@@ -19,10 +19,12 @@ The library is the global table `crypto` with seventeen functions.
 | `crypto.hkdf(algorithm, key, salt, info, length)` | A key derived from a key with HKDF. |
 | `crypto.encrypt(algorithm, key, nonce, plaintext [, aad])` | The AES-256-GCM ciphertext and tag. |
 | `crypto.decrypt(algorithm, key, nonce, ciphertext, tag [, aad])` | The plaintext, or `nil` when authentication fails. |
-| `crypto.importkey(data)` | A key object read from PEM, DER, or JWK. |
-| `crypto.keypair([seed or curve])` | An Ed25519 secret key and its public key, or an EC key pair. |
-| `crypto.sign(key, message [, algorithm])` | The signature of `message`. |
+| `crypto.importkey(data [, algorithm])` | A key object read from PEM, DER, JWK, or raw bytes. |
+| `crypto.keypair([seed or algorithm])` | An Ed25519 secret key and its public key, or a key pair of the named algorithm. |
+| `crypto.sign(key, message [, algorithm [, options]])` | The signature of `message`. |
 | `crypto.verify(key, message, signature [, algorithm])` | `true` when `signature` is a valid signature of `message` by `key`. |
+| `crypto.encapsulate(key [, seed])` | An ML-KEM-1024 ciphertext and the shared secret it carries. |
+| `crypto.decapsulate(key, ciphertext)` | The shared secret of an ML-KEM-1024 ciphertext. |
 | `crypto.hashpassword(password [, options])` | An Argon2id hash of `password` in PHC string format. |
 | `crypto.verifypassword(password, hash)` | `true` when `password` matches `hash`. |
 | `crypto.uuid([version])` | A UUID of version 4, the default, or version 7, as a string. |
@@ -31,6 +33,8 @@ The library is the global table `crypto` with seventeen functions.
 `algorithm` is `"sha256"`, `"sha384"`, `"sha512"`, `"sha1"`, or `"md5"` for every function that takes a hash. SHA-1 is broken for collision resistance, so it exists for interoperability with formats that require it, such as git object names. MD5 is broken for every security purpose and exists for formats that still name it, such as the `md5` authentication of PostgreSQL. Any other name raises `bad argument #1 to 'hash' (invalid option 'sha3')`.
 
 Each operation is one function that takes the algorithm as an argument, which keeps the table small. A later algorithm, such as SHA-3 or BLAKE3, becomes a new name that `algorithm` accepts.
+
+Every name that the library defines is lowercase, which matches the options of every other library. The rule covers the hash names, `"aes-256-gcm"`, the key types such as `"p-256"` and `"ml-kem-1024"`, and the signature algorithms such as `"es256"` and `"ml-dsa-87"`. The members of a JWK keep the spelling of RFC 7517 and RFC 7518, such as `crv = "P-256"`, because they belong to the format. A JOSE header names its algorithm in uppercase, so a token verifier passes `header.alg:lower()`.
 
 ## Bytes and text
 
@@ -80,17 +84,19 @@ print(crypto.verify(public, "release 2.0.1", sig))   --> false
 
 ## Keys
 
-RSA and EC keys have structure, so they are objects: userdata with the metatable `crypto.key`, made by `crypto.importkey` or `crypto.keypair`. A key object holds plain data and no heap memory, so it needs no finalizer. It reports `key.type` (`"rsa"`, `"ec"`, `"ed25519"`), `key.private`, `key.bits` for RSA, and `key.curve` for EC and Ed25519. `key:public()` returns the public half. `key:export(format)` writes PEM, DER, or a JWK table, choosing PKCS #8 for a private key and SubjectPublicKeyInfo for a public one, the layouts of `openssl pkey`. Ed25519 keys may be key objects too, so a program that reads keys from a file treats every type alike, while the vectors of `crypto.keypair()` keep working.
+RSA, EC, ML-DSA, and ML-KEM keys have structure, so they are objects: userdata with the metatable `crypto.key`, made by `crypto.importkey` or `crypto.keypair`. A key object holds plain data and no heap memory. Its finalizer clears the bytes of a private key. It reports `key.type` (`"rsa"`, `"ec"`, `"ed25519"`, `"ml-dsa-87"`, `"ml-kem-1024"`), `key.private`, `key.bits` for RSA, and `key.curve` (`"p-256"`, `"p-384"`, `"ed25519"`) for EC and Ed25519. `key:public()` returns the public half. `key:export(format)` writes PEM, DER, a JWK table, or raw bytes, choosing PKCS #8 for a private key and SubjectPublicKeyInfo for a public one, the layouts of `openssl pkey`. JWK covers RSA, EC, and Ed25519 keys, the types that RFC 7518 and RFC 8037 define. The raw form covers every type but RSA. Ed25519 keys may be key objects too, so a program that reads keys from a file treats every type alike, while the vectors of `crypto.keypair()` keep working.
 
-`crypto.importkey` tells its input apart by type and first bytes: PEM text, JSON text of a JWK, a JWK table, or DER bytes in a vector. PEM blocks of EC parameters before a key are skipped. The DER layouts are PKCS #8 (versions 1 and 2), SubjectPublicKeyInfo, the RSA keys of PKCS #1, and the EC private key of SEC1. Encrypted keys raise an error that names them, since decrypting them needs password-based encryption schemes that belong with a key file tool. RSA moduli are 2048, 3072, or 4096 bits. EC keys use P-256 and P-384, the curves of ES256 and ES384. Every key is validated on import: EC points lie on their curve, Ed25519 points decode, RSA values are odd and reduce under their moduli, and a private key whose stated public part differs from the one it derives raises.
+`crypto.importkey` tells its input apart by type and first bytes: PEM text, JSON text of a JWK, a JWK table, or DER bytes in a vector. A vector with an algorithm name as the second argument holds raw bytes, whose length tells a private key from a public one, except for Ed25519, where a raw key is always public because the seed has the same length. PEM blocks of EC parameters before a key are skipped. The DER layouts are PKCS #8 (versions 1 and 2), SubjectPublicKeyInfo, the RSA keys of PKCS #1, and the EC private key of SEC1. Encrypted keys raise an error that names them, since decrypting them needs password-based encryption schemes that belong with a key file tool. RSA moduli are 2048, 3072, or 4096 bits. EC keys use P-256 and P-384, the curves of ES256 and ES384. Every key is validated on import: EC points lie on their curve, Ed25519 points decode, RSA values are odd and reduce under their moduli, and a private key whose stated public part differs from the one it derives raises.
 
 std reads DER only inside its certificate parser, through a reader that trusts its lengths, so the key structures have a reader of their own that checks every bound. The corrupt harness feeds it truncated and flipped keys.
 
-The library generates RSA keys nowhere. Providers and `openssl` make them. New keys in Lus are Ed25519 or P-256, which `crypto.keypair` generates.
+The library generates RSA keys nowhere. Providers and `openssl` make them. New keys in Lus are Ed25519, EC, ML-DSA-87, or ML-KEM-1024 keys, which `crypto.keypair` generates.
 
 ## Signatures
 
-`crypto.sign` and `crypto.verify` take a key object and a JOSE algorithm name: `EdDSA`, `ES256`, `ES384`, `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, or `PS512`. Ed25519 and EC keys imply their algorithm, so the name is optional for them and must match when given. An RSA key requires it, since PKCS #1 v1.5 and PSS are both common. ECDSA signatures are `r || s`, the form of JWS and WebCrypto. They use the nonces of std with fresh random bytes mixed into a nonce derived from the key and the message, so a weak random source alone cannot leak the key. PSS uses MGF1 with the message hash and a salt as long as the digest, as JWS fixes it.
+`crypto.sign` and `crypto.verify` take a key object and an algorithm name, which is `ml-dsa-87` or one of the JOSE names `eddsa`, `es256`, `es384`, `rs256`, `rs384`, `rs512`, `ps256`, `ps384`, and `ps512`. Ed25519, EC, and ML-DSA keys imply their algorithm, so the name is optional for them and must match when given. An RSA key requires it, since PKCS #1 v1.5 and PSS are both common. ECDSA signatures are `r || s`, the form of JWS and WebCrypto. They use the nonces of std with fresh random bytes mixed into a nonce derived from the key and the message, so a weak random source alone cannot leak the key. PSS uses MGF1 with the message hash and a salt as long as the digest, as JWS fixes it.
+
+The options table of `crypto.sign` has one field, `deterministic`. With it, ECDSA uses the nonces of RFC 6979 alone and ML-DSA signs with the rnd of zeros of FIPS 204, so known-answer tests can compare a signature byte for byte. PSS raises, since JWS fixes its salt length. Ed25519 and PKCS #1 v1.5 are deterministic in every case.
 
 `crypto.verify` returns `false` for every invalid signature, including one of the wrong length or under an algorithm that does not fit the key, and raises only for arguments of the wrong type.
 
@@ -103,6 +109,22 @@ std has RSA verification for PKCS #1 v1.5 and PSS with moduli up to 4096 bits, i
 - Every signature is verified with std's verifier before it is returned. A fault during signing, or a key whose primes and exponents do not match its modulus, raises instead of releasing a signature that could leak a prime.
 
 Verification uses std's verifier directly, so the encoders written here are checked against an independent implementation on every signature. The conformance suite also checks the deterministic RS256 signature of RFC 7515 byte for byte and verifies signatures that OpenSSL made.
+
+## Post-quantum keys
+
+ML-DSA-87 (FIPS 204) signs and ML-KEM-1024 (FIPS 203) encapsulates keys. Both are the strongest parameter sets of their standards, which CNSA 2.0 requires for software signing and key establishment, so a package manager can sign its packages and encrypt its transfers with them. The lattice arithmetic is `std.crypto.sign.mldsa.MLDSA87` and `std.crypto.kem.ml_kem.MLKem1024` of Zig. The library adds the key formats, the key checks, and the argument handling.
+
+`crypto.keypair("ml-dsa-87")` and `crypto.keypair("ml-kem-1024")` return key objects. A private key holds its seed, 32 bytes for ML-DSA-87 and the 64 bytes of d and z for ML-KEM-1024, which is the private key form that RFC 9881 and RFC 9935 recommend. Every operation expands the seed again, which keeps the secret in the userdata small. A private key read without its seed holds its expanded form, 4896 or 3168 bytes, and writes that form back.
+
+The PKIX layouts are those of RFC 9881 for ML-DSA and RFC 9935 for ML-KEM. The AlgorithmIdentifier is `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19) or `id-ml-kem-1024` (2.16.840.1.101.3.4.4.3) with absent parameters. The SubjectPublicKeyInfo carries the encoded public key in its BIT STRING. The PKCS #8 private key is a CHOICE of the seed (`[0] IMPLICIT OCTET STRING`), the expanded key (`OCTET STRING`), or a SEQUENCE of both. Import reads all three. A key with both must have an expanded key that its seed derives. Export writes the seed form, or the expanded form for a key that has no seed. The conformance suite compares the PEM of each form byte for byte with keys that OpenSSL 3.5 wrote.
+
+Import checks what the standards define. An ML-KEM public key must have reduced coefficients, the encapsulation key check of FIPS 203, which std performs. An expanded ML-KEM key must contain the hash of the public key inside it, the decapsulation key check of FIPS 203. An expanded ML-DSA key must contain tr, the hash of the public key that it derives.
+
+`crypto.encapsulate(key [, seed])` returns the ciphertext and then the shared secret, in the order of `crypto.encrypt`, which returns the ciphertext and then the tag. The optional 32-byte seed is the message m of ML-KEM.Encaps_internal, which the NIST known-answer tests fix. `crypto.decapsulate` returns the implicit rejection secret for a ciphertext that does not belong to the key, as FIPS 203 requires, so it raises only for arguments of the wrong type or length. ML-DSA verification uses the pure form of FIPS 204 with an empty context string.
+
+The conformance suite runs NIST ACVP vectors from `tests/conformance/fixtures/crypto`: key generation from a seed for both schemes, a deterministic signature and a rejected signature of ML-DSA-87, encapsulation from a fixed m, decapsulation of a valid and a modified ciphertext, and the two key checks of ML-KEM. The ACVP signing and decapsulation vectors give expanded private keys, which is the reason the expanded form imports. OpenSSL 3.5 supplied the PKIX keys, a deterministic signature, and an encapsulated secret.
+
+std keeps its expanded keys on the stack, where an ML-DSA-87 key pair takes 169 KiB and a secret key 102 KiB (`@sizeOf` in Zig 0.17.1). The library holds one secret key at a time while it signs. The main thread has 8 MiB of stack, the worker threads 16 MiB, and the shadow stack of the WebAssembly build 8 MiB. A host that calls an ML-DSA function from a thread of its own must give that thread several hundred KiB of stack. An ML-KEM-1024 key pair takes 22 KiB.
 
 ## Key derivation
 

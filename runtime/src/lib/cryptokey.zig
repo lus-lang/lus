@@ -1,8 +1,10 @@
 //! Asymmetric keys for the `crypto` library: RSA, ECDSA over P-256 and
-//! P-384, and Ed25519 (spec/design/crypto.md, "Keys").
+//! P-384, Ed25519, ML-DSA-87, and ML-KEM-1024 (spec/design/crypto.md,
+//! "Keys").
 //!
 //! The arithmetic comes from `std.crypto`: the curve operations of
-//! `std.crypto.sign.ecdsa` and `std.crypto.sign.Ed25519`, the RSA
+//! `std.crypto.sign.ecdsa` and `std.crypto.sign.Ed25519`, the lattice
+//! schemes of `std.crypto.sign.mldsa` and `std.crypto.kem.ml_kem`, the RSA
 //! verification of `std.crypto.Certificate.rsa`, and the constant-time
 //! modular exponentiation of `std.crypto.ff`, on which RSA signing is
 //! built. This file holds what std leaves out: the key formats (PEM, the
@@ -20,6 +22,8 @@ const Sha512 = std.crypto.hash.sha2.Sha512;
 const Ed25519 = std.crypto.sign.Ed25519;
 const P256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 const P384 = std.crypto.sign.ecdsa.EcdsaP384Sha384;
+const MlDsa87 = std.crypto.sign.mldsa.MLDSA87;
+const MlKem1024 = std.crypto.kem.ml_kem.MLKem1024;
 const rsa = std.crypto.Certificate.rsa;
 const Modulus = std.crypto.ff.Modulus(4096);
 const Fe = Modulus.Fe;
@@ -61,7 +65,12 @@ pub const Big = struct {
     }
 };
 
-pub const Kind = enum { rsa, p256, p384, ed25519 };
+pub const Kind = enum { rsa, p256, p384, ed25519, mldsa87, mlkem1024 };
+
+/// The longest public key: an ML-DSA-87 public key.
+pub const max_public = MlDsa87.PublicKey.encoded_length;
+/// The longest secret: an expanded ML-DSA-87 private key.
+pub const max_secret = MlDsa87.SecretKey.encoded_length;
 
 pub const Key = struct {
     kind: Kind,
@@ -75,19 +84,23 @@ pub const Key = struct {
     dp: Big = .{},
     dq: Big = .{},
     qi: Big = .{},
-    /// The public key of an EC or Ed25519 key: the uncompressed SEC1
-    /// point, or the 32 bytes of an Ed25519 key.
-    public: [97]u8 = undefined,
-    public_len: u8 = 0,
-    /// The secret scalar of an EC key, or the seed of an Ed25519 key.
-    secret: [48]u8 = undefined,
+    /// The public key of every kind but RSA: the uncompressed SEC1 point
+    /// of an EC key, or the encoded key of the other kinds.
+    public: [max_public]u8 = undefined,
+    public_len: u16 = 0,
+    /// The secret scalar of an EC key, or the seed of an Ed25519, ML-DSA,
+    /// or ML-KEM key. An ML-DSA or ML-KEM key read without its seed holds
+    /// its expanded private key instead.
+    secret: [max_secret]u8 = undefined,
+    /// True when `secret` holds an expanded private key.
+    expanded: bool = false,
 
     pub fn publicBytes(k: *const Key) []const u8 {
         return k.public[0..k.public_len];
     }
 
     pub fn secretBytes(k: *const Key) []const u8 {
-        return k.secret[0..scalarLen(k.kind)];
+        return k.secret[0..if (k.expanded) expandedLen(k.kind) else scalarLen(k.kind)];
     }
 
     /// The bit length of an RSA modulus.
@@ -108,21 +121,45 @@ pub const Key = struct {
     }
 };
 
-fn scalarLen(kind: Kind) usize {
+/// The length of the secret of a key: an EC scalar or a seed.
+pub fn scalarLen(kind: Kind) usize {
     return switch (kind) {
         .p256 => 32,
         .p384 => 48,
         .ed25519 => 32,
+        .mldsa87 => MlDsa87.seed_length,
+        .mlkem1024 => MlKem1024.seed_length,
         .rsa => 0,
     };
 }
 
-pub fn curveName(kind: Kind) []const u8 {
+/// The length of the expanded private key of an ML-DSA or ML-KEM key.
+fn expandedLen(kind: Kind) usize {
     return switch (kind) {
-        .p256 => "P-256",
-        .p384 => "P-384",
-        .ed25519 => "Ed25519",
-        .rsa => "",
+        .mldsa87 => MlDsa87.SecretKey.encoded_length,
+        .mlkem1024 => MlKem1024.SecretKey.encoded_length,
+        else => 0,
+    };
+}
+
+/// The curve that `key.curve` reports, or null for the kinds without one.
+pub fn curveName(kind: Kind) ?[]const u8 {
+    return switch (kind) {
+        .p256 => "p-256",
+        .p384 => "p-384",
+        .ed25519 => "ed25519",
+        .rsa, .mldsa87, .mlkem1024 => null,
+    };
+}
+
+/// The name of the kind as `key.type` reports it.
+pub fn typeName(kind: Kind) []const u8 {
+    return switch (kind) {
+        .rsa => "rsa",
+        .p256, .p384 => "ec",
+        .ed25519 => "ed25519",
+        .mldsa87 => "ml-dsa-87",
+        .mlkem1024 => "ml-kem-1024",
     };
 }
 
@@ -249,6 +286,197 @@ pub fn ecGenerate(kind: Kind, seed: []const u8) KeyError!Key {
     }
 }
 
+/// An ML-DSA-87 or ML-KEM-1024 private key from its seed (FIPS 204,
+/// ML-DSA.KeyGen_internal, and FIPS 203, ML-KEM.KeyGen_internal, whose
+/// seed is d followed by z). When `expanded` is given, it must be the
+/// expanded private key that the seed derives.
+pub fn mlPrivate(kind: Kind, seed: []const u8, expanded: ?[]const u8) KeyError!Key {
+    var k: Key = .{ .kind = kind, .private = true };
+    switch (kind) {
+        inline .mldsa87, .mlkem1024 => |c| {
+            const S = if (c == .mldsa87) MlDsa87 else MlKem1024;
+            if (seed.len != S.seed_length) return error.InvalidKey;
+            var kp = S.KeyPair.generateDeterministic(seed[0..S.seed_length].*) catch return error.InvalidKey;
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&kp.secret_key));
+            const pk = kp.public_key.toBytes();
+            @memcpy(k.public[0..pk.len], &pk);
+            k.public_len = pk.len;
+            @memcpy(k.secret[0..S.seed_length], seed);
+            if (expanded) |given| {
+                var sk = kp.secret_key.toBytes();
+                defer std.crypto.secureZero(u8, &sk);
+                if (!std.mem.eql(u8, given, &sk)) return error.InconsistentKey;
+            }
+        },
+        else => unreachable,
+    }
+    return k;
+}
+
+/// An ML-DSA-87 or ML-KEM-1024 private key from its expanded form, the
+/// output of ML-DSA.KeyGen and ML-KEM.KeyGen, without the seed it came
+/// from. The checks are those the standards give: the hash of the public
+/// key inside the key must match it (FIPS 203, section 7.3, and tr of
+/// FIPS 204, section 6.1), and an ML-KEM public key must be reduced.
+pub fn mlExpanded(kind: Kind, bytes: []const u8) KeyError!Key {
+    var k: Key = .{ .kind = kind, .private = true, .expanded = true };
+    switch (kind) {
+        .mldsa87 => {
+            const len = MlDsa87.SecretKey.encoded_length;
+            if (bytes.len != len) return error.InvalidKey;
+            var sk = MlDsa87.SecretKey.fromBytes(bytes[0..len].*) catch return error.InvalidKey;
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&sk));
+            const pk = sk.public().toBytes();
+            var tr: [64]u8 = undefined;
+            std.crypto.hash.sha3.Shake256.hash(&pk, &tr, .{});
+            if (!std.mem.eql(u8, &tr, bytes[64..128])) return error.InconsistentKey;
+            @memcpy(k.public[0..pk.len], &pk);
+            k.public_len = pk.len;
+        },
+        .mlkem1024 => {
+            const len = MlKem1024.SecretKey.encoded_length;
+            if (bytes.len != len) return error.InvalidKey;
+            // dk is the decryption key, the public key, its hash, and z.
+            const pk_len = MlKem1024.PublicKey.encoded_length;
+            const pk_start = len - 64 - pk_len;
+            const pk = bytes[pk_start..][0..pk_len];
+            _ = MlKem1024.SecretKey.fromBytes(bytes[0..len]) catch return error.InvalidKey;
+            var h: [32]u8 = undefined;
+            std.crypto.hash.sha3.Sha3_256.hash(pk, &h, .{});
+            if (!std.mem.eql(u8, &h, bytes[len - 64 ..][0..32])) return error.InconsistentKey;
+            @memcpy(k.public[0..pk_len], pk);
+            k.public_len = pk_len;
+        },
+        else => unreachable,
+    }
+    @memcpy(k.secret[0..bytes.len], bytes);
+    return k;
+}
+
+/// The secret key of std for the private ML-DSA key `k`.
+fn mlDsaSecret(k: *const Key) KeyError!MlDsa87.SecretKey {
+    if (k.expanded) return MlDsa87.SecretKey.fromBytes(k.secret[0..MlDsa87.SecretKey.encoded_length].*) catch error.InvalidKey;
+    var kp = MlDsa87.KeyPair.generateDeterministic(k.secret[0..MlDsa87.seed_length].*) catch return error.InvalidKey;
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&kp.secret_key));
+    return kp.secret_key;
+}
+
+/// The secret key of std for the private ML-KEM key `k`.
+fn mlKemSecret(k: *const Key) KeyError!MlKem1024.SecretKey {
+    if (k.expanded) return MlKem1024.SecretKey.fromBytes(k.secret[0..MlKem1024.SecretKey.encoded_length]) catch error.InvalidKey;
+    var kp = MlKem1024.KeyPair.generateDeterministic(k.secret[0..MlKem1024.seed_length].*) catch return error.InvalidKey;
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&kp.secret_key));
+    return kp.secret_key;
+}
+
+/// An ML-DSA-87 or ML-KEM-1024 public key from its encoding. std checks
+/// that the coefficients of an ML-KEM key are reduced, the check of FIPS
+/// 203, section 7.2.
+fn mlPublic(kind: Kind, bytes: []const u8) KeyError!Key {
+    var k: Key = .{ .kind = kind, .private = false };
+    switch (kind) {
+        .mldsa87 => {
+            const len = MlDsa87.PublicKey.encoded_length;
+            if (bytes.len != len) return error.InvalidKey;
+            _ = MlDsa87.PublicKey.fromBytes(bytes[0..len].*) catch return error.InvalidKey;
+        },
+        .mlkem1024 => {
+            const len = MlKem1024.PublicKey.encoded_length;
+            if (bytes.len != len) return error.InvalidKey;
+            _ = MlKem1024.PublicKey.fromBytes(bytes[0..len]) catch return error.InvalidKey;
+        },
+        else => unreachable,
+    }
+    @memcpy(k.public[0..bytes.len], bytes);
+    k.public_len = @intCast(bytes.len);
+    return k;
+}
+
+/// A key of the given kind from its raw bytes: the encoded public key, or
+/// the secret of a private key, told apart by their lengths. The secret of
+/// an ML-DSA or ML-KEM key is its seed or its expanded form. A raw Ed25519
+/// key is its public key, since its seed has the same length.
+pub fn fromRaw(kind: Kind, bytes: []const u8) KeyError!Key {
+    return switch (kind) {
+        .ed25519 => edPublic(bytes),
+        .p256, .p384 => if (bytes.len == scalarLen(kind)) ecPrivate(kind, bytes, null) else ecPublic(kind, bytes),
+        .mldsa87, .mlkem1024 => if (bytes.len == scalarLen(kind))
+            mlPrivate(kind, bytes, null)
+        else if (bytes.len == expandedLen(kind))
+            mlExpanded(kind, bytes)
+        else
+            mlPublic(kind, bytes),
+        .rsa => error.UnsupportedKey,
+    };
+}
+
+/// The lengths of the raw keys of a kind that `fromRaw` reads, in the
+/// words of an error message.
+pub fn rawLengths(kind: Kind) []const u8 {
+    return switch (kind) {
+        .ed25519 => "32",
+        .p256 => "32, 33, or 65",
+        .p384 => "48, 49, or 97",
+        .mldsa87 => "32, 2592, or 4896",
+        .mlkem1024 => "64, 1568, or 3168",
+        .rsa => "",
+    };
+}
+
+/// True when `len` is the length of a raw key of the kind.
+pub fn rawLengthFits(kind: Kind, len: usize) bool {
+    return switch (kind) {
+        .ed25519 => len == 32,
+        .p256 => len == 32 or len == 33 or len == 65,
+        .p384 => len == 48 or len == 49 or len == 97,
+        .mldsa87, .mlkem1024 => len == scalarLen(kind) or len == expandedLen(kind) or len == mlPublicLen(kind),
+        .rsa => false,
+    };
+}
+
+fn mlPublicLen(kind: Kind) usize {
+    return switch (kind) {
+        .mldsa87 => MlDsa87.PublicKey.encoded_length,
+        .mlkem1024 => MlKem1024.PublicKey.encoded_length,
+        else => 0,
+    };
+}
+
+/// The raw bytes of a key, which `fromRaw` reads back: the secret of a
+/// private key and the public key of a public one. RSA keys have none.
+pub fn toRaw(k: *const Key) ?[]const u8 {
+    if (k.kind == .rsa) return null;
+    return if (k.private) k.secretBytes() else k.publicBytes();
+}
+
+/// The length of an ML-KEM-1024 ciphertext.
+pub const ciphertext_length = MlKem1024.ciphertext_length;
+/// The length of an ML-KEM-1024 shared secret.
+pub const shared_length = MlKem1024.shared_length;
+/// The length of the message m that encapsulation draws (FIPS 203,
+/// ML-KEM.Encaps_internal).
+pub const encaps_seed_length = MlKem1024.encaps_seed_length;
+
+/// Encapsulates a shared secret for the ML-KEM-1024 key `k`, from the
+/// random message `m`.
+pub fn encapsulate(k: *const Key, m: *const [encaps_seed_length]u8, ct: *[ciphertext_length]u8, secret: *[shared_length]u8) KeyError!void {
+    const len = MlKem1024.PublicKey.encoded_length;
+    const pk = MlKem1024.PublicKey.fromBytes(k.public[0..len]) catch return error.InvalidKey;
+    var e = pk.encapsDeterministic(m);
+    defer std.crypto.secureZero(u8, &e.shared_secret);
+    ct.* = e.ciphertext;
+    secret.* = e.shared_secret;
+}
+
+/// Decapsulates the shared secret of `ct` with the private ML-KEM-1024
+/// key `k`. A ciphertext that does not belong to the key gives the
+/// implicit rejection secret of FIPS 203, never an error.
+pub fn decapsulate(k: *const Key, ct: *const [ciphertext_length]u8, secret: *[shared_length]u8) KeyError!void {
+    var sk = try mlKemSecret(k);
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&sk));
+    secret.* = sk.decaps(ct) catch return error.InvalidKey;
+}
+
 // ---------------------------------------------------------------------
 // DER
 
@@ -264,12 +492,19 @@ const tag_ctx1 = 0xa1;
 /// primitive and the constructed form.
 const tag_attributes = 0xa0;
 const tag_public = 0x81;
+/// The seed of an ML-DSA or ML-KEM private key, `[0] IMPLICIT OCTET
+/// STRING`.
+const tag_seed = 0x80;
 
 const oid_rsa = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01 };
 const oid_ec = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01 };
 const oid_p256 = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07 };
 const oid_p384 = [_]u8{ 0x2b, 0x81, 0x04, 0x00, 0x22 };
 const oid_ed25519 = [_]u8{ 0x2b, 0x65, 0x70 };
+/// id-ml-dsa-87 and id-ml-kem-1024 (RFC 9881 and RFC 9935), under the
+/// NIST arc 2.16.840.1.101.3.4.
+const oid_mldsa87 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13 };
+const oid_mlkem1024 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x03 };
 const oid_pbes2 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d };
 
 /// A reader over the contents of one DER element. Every read checks its
@@ -346,6 +581,9 @@ fn algorithm(r: *Der) KeyError!Kind {
     if (std.mem.eql(u8, oid, &oid_rsa)) return .rsa;
     if (std.mem.eql(u8, oid, &oid_ed25519)) return .ed25519;
     if (std.mem.eql(u8, oid, &oid_ec)) return curveOf(try a.next(tag_oid));
+    // The lattice schemes leave the parameters out.
+    if (std.mem.eql(u8, oid, &oid_mldsa87)) return if (a.done()) .mldsa87 else error.InvalidKey;
+    if (std.mem.eql(u8, oid, &oid_mlkem1024)) return if (a.done()) .mlkem1024 else error.InvalidKey;
     if (std.mem.eql(u8, oid, &oid_pbes2)) return error.EncryptedKey;
     return error.UnsupportedKey;
 }
@@ -413,6 +651,30 @@ fn pkcs8(r: *Der) KeyError!Key {
             try pkcs8End(r, &inner);
             return edPrivate(seed, null);
         },
+        .mldsa87, .mlkem1024 => {
+            // The private key is a CHOICE of the seed, the expanded key, or
+            // a SEQUENCE of both (RFC 9881, section 6, and RFC 9935,
+            // section 6).
+            var seed: []const u8 = undefined;
+            var expanded: ?[]const u8 = null;
+            switch (inner.peek() orelse return error.InvalidKey) {
+                tag_seed => seed = try inner.next(tag_seed),
+                tag_octets => {
+                    const key = try inner.next(tag_octets);
+                    try pkcs8End(r, &inner);
+                    return mlExpanded(kind, key);
+                },
+                tag_seq => {
+                    var both = try inner.seq();
+                    seed = try both.next(tag_octets);
+                    expanded = try both.next(tag_octets);
+                    if (!both.done()) return error.InvalidKey;
+                },
+                else => return error.InvalidKey,
+            }
+            try pkcs8End(r, &inner);
+            return mlPrivate(kind, seed, expanded);
+        },
     }
 }
 
@@ -439,6 +701,7 @@ fn spki(r: *Der) KeyError!Key {
         },
         .p256, .p384 => return ecPublic(kind, bits),
         .ed25519 => return edPublic(bits),
+        .mldsa87, .mlkem1024 => return mlPublic(kind, bits),
     }
 }
 
@@ -534,6 +797,8 @@ fn putAlgorithm(out: *std.ArrayList(u8), gpa: std.mem.Allocator, kind: Kind) !vo
             try put(out, gpa, tag_oid, if (kind == .p256) &oid_p256 else &oid_p384);
         },
         .ed25519 => try put(out, gpa, tag_oid, &oid_ed25519),
+        .mldsa87 => try put(out, gpa, tag_oid, &oid_mldsa87),
+        .mlkem1024 => try put(out, gpa, tag_oid, &oid_mlkem1024),
     }
     try wrap(out, gpa, start, tag_seq);
 }
@@ -561,6 +826,9 @@ pub fn toDer(k: *const Key, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) err
                 try wrap(out, gpa, inner, tag_seq);
             },
             .ed25519 => try put(out, gpa, tag_octets, k.secretBytes()),
+            // The seed form, which the expanded key derives from, or the
+            // expanded key of a key read without its seed.
+            .mldsa87, .mlkem1024 => try put(out, gpa, if (k.expanded) tag_octets else tag_seed, k.secretBytes()),
         }
         try wrap(out, gpa, inner, tag_octets);
     } else {
@@ -755,6 +1023,16 @@ pub const JwkOut = struct {
     }
 };
 
+/// True when the key has a JWK form, which RFC 7518 and RFC 8037 define
+/// for RSA, EC, and Ed25519 keys.
+pub fn hasJwk(kind: Kind) bool {
+    return switch (kind) {
+        .rsa, .p256, .p384, .ed25519 => true,
+        .mldsa87, .mlkem1024 => false,
+    };
+}
+
+/// The JWK of a key whose kind `hasJwk` accepts.
 pub fn toJwk(k: *const Key, o: *JwkOut) void {
     o.* = .{};
     switch (k.kind) {
@@ -769,7 +1047,7 @@ pub fn toJwk(k: *const Key, o: *JwkOut) void {
         .p256, .p384 => {
             const len = scalarLen(k.kind);
             o.add("kty", "EC");
-            o.add("crv", curveName(k.kind));
+            o.add("crv", if (k.kind == .p256) "P-256" else "P-384");
             o.addBytes("x", k.public[1..][0..len]);
             o.addBytes("y", k.public[1 + len ..][0..len]);
             if (k.private) o.addBytes("d", k.secretBytes());
@@ -780,67 +1058,98 @@ pub fn toJwk(k: *const Key, o: *JwkOut) void {
             o.addBytes("x", k.publicBytes());
             if (k.private) o.addBytes("d", k.secretBytes());
         },
+        .mldsa87, .mlkem1024 => unreachable,
     }
 }
 
 // ---------------------------------------------------------------------
 // Signatures
 
-/// The JOSE algorithm names (RFC 7518 and RFC 8037).
-pub const Algorithm = enum { EdDSA, ES256, ES384, RS256, RS384, RS512, PS256, PS384, PS512 };
-pub const algorithm_names = [_][]const u8{ "EdDSA", "ES256", "ES384", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" };
+/// The signature algorithms: the JOSE algorithms of RFC 7518 and RFC 8037
+/// in lowercase, and ML-DSA-87 of FIPS 204.
+pub const Algorithm = enum { eddsa, es256, es384, rs256, rs384, rs512, ps256, ps384, ps512, mldsa87 };
+pub const algorithm_names = [_][]const u8{ "eddsa", "es256", "es384", "rs256", "rs384", "rs512", "ps256", "ps384", "ps512", "ml-dsa-87" };
+
+pub fn algorithmName(alg: Algorithm) []const u8 {
+    return algorithm_names[@backingInt(alg)];
+}
 
 /// The algorithm a key implies, or null for RSA, which signs with both
-/// families.
+/// families, and for ML-KEM, which does not sign.
 pub fn impliedAlgorithm(kind: Kind) ?Algorithm {
     return switch (kind) {
-        .ed25519 => .EdDSA,
-        .p256 => .ES256,
-        .p384 => .ES384,
-        .rsa => null,
+        .ed25519 => .eddsa,
+        .p256 => .es256,
+        .p384 => .es384,
+        .mldsa87 => .mldsa87,
+        .rsa, .mlkem1024 => null,
     };
 }
 
 pub fn fits(kind: Kind, alg: Algorithm) bool {
     return switch (alg) {
-        .EdDSA => kind == .ed25519,
-        .ES256 => kind == .p256,
-        .ES384 => kind == .p384,
+        .eddsa => kind == .ed25519,
+        .es256 => kind == .p256,
+        .es384 => kind == .p384,
+        .mldsa87 => kind == .mldsa87,
         else => kind == .rsa,
+    };
+}
+
+/// True when the algorithm draws a random salt that deterministic signing
+/// cannot leave out: RSA-PSS, whose salt length JOSE fixes.
+pub fn alwaysRandom(alg: Algorithm) bool {
+    return switch (alg) {
+        .ps256, .ps384, .ps512 => true,
+        else => false,
     };
 }
 
 pub const SignError = error{ InvalidKey, SignatureCheckFailed, OutOfMemory };
 
-/// The largest signature: an RSA signature of a 4096-bit key.
-pub const max_signature = 512;
+/// The largest signature: an ML-DSA-87 signature.
+pub const max_signature = MlDsa87.Signature.encoded_length;
 
 /// Signs `msg` with the private key `k` under `alg`, which fits the key.
-/// `noise` is random input: ECDSA mixes it into its nonce, and RSA-PSS
-/// takes its salt from it.
-pub fn sign(k: *const Key, alg: Algorithm, msg: []const u8, noise: *const [64]u8, out: *[max_signature]u8) SignError![]const u8 {
+/// `noise` is random input: ECDSA mixes it into its nonce, ML-DSA takes
+/// its rnd from it, and RSA-PSS takes its salt from it. A null `noise`
+/// signs deterministically: ECDSA by the nonces of RFC 6979, and ML-DSA
+/// with the rnd of zeros of FIPS 204. RSA-PSS needs `noise`.
+pub fn sign(k: *const Key, alg: Algorithm, msg: []const u8, noise: ?*const [64]u8, out: *[max_signature]u8) SignError![]const u8 {
     switch (alg) {
-        .EdDSA => {
+        .eddsa => {
             const kp = Ed25519.KeyPair.generateDeterministic(k.secret[0..32].*) catch return error.InvalidKey;
             const sig = kp.sign(msg, null) catch return error.InvalidKey;
             out[0..64].* = sig.toBytes();
             return out[0..64];
         },
-        inline .ES256, .ES384 => |a| {
-            const S = if (a == .ES256) P256 else P384;
+        inline .es256, .es384 => |a| {
+            const S = if (a == .es256) P256 else P384;
             const len = S.SecretKey.encoded_length;
             const sk = S.SecretKey.fromBytes(k.secret[0..len].*) catch return error.InvalidKey;
             const kp = S.KeyPair.fromSecretKey(sk) catch return error.InvalidKey;
-            const sig = kp.sign(msg, noise[0..S.noise_length].*) catch return error.InvalidKey;
+            const sig = kp.sign(msg, if (noise) |n| n[0..S.noise_length].* else null) catch return error.InvalidKey;
             const raw = sig.toBytes();
+            @memcpy(out[0..raw.len], &raw);
+            return out[0..raw.len];
+        },
+        .mldsa87 => {
+            var sk = mlDsaSecret(k) catch return error.InvalidKey;
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&sk));
+            // The signer refers to the secret key in place, which keeps one
+            // copy of the large key on the stack.
+            var st = sk.signer(if (noise) |n| n[0..MlDsa87.noise_length].* else null) catch return error.InvalidKey;
+            st.update(msg);
+            const raw = st.finalize().toBytes();
             @memcpy(out[0..raw.len], &raw);
             return out[0..raw.len];
         },
         inline else => |a| {
             const H = rsaHash(a);
-            const pss = comptime std.mem.startsWith(u8, @tagName(a), "PS");
+            const pss = comptime std.mem.startsWith(u8, @tagName(a), "ps");
+            const salt: []const u8 = if (noise) |n| n[0..H.digest_length] else if (pss) return error.InvalidKey else "";
             return switch (k.n.len) {
-                inline 256, 384, 512 => |len| rsaSign(len, k, H, pss, msg, noise[0..H.digest_length], out),
+                inline 256, 384, 512 => |len| rsaSign(len, k, H, pss, msg, salt, out),
                 else => error.InvalidKey,
             };
         },
@@ -850,22 +1159,30 @@ pub fn sign(k: *const Key, alg: Algorithm, msg: []const u8, noise: *const [64]u8
 /// True when `sig` is a valid signature of `msg` by the key `k`.
 pub fn verify(k: *const Key, alg: Algorithm, msg: []const u8, sig: []const u8) bool {
     switch (alg) {
-        .EdDSA => {
+        .eddsa => {
             if (sig.len != 64) return false;
             const pk = Ed25519.PublicKey.fromBytes(k.public[0..32].*) catch return false;
             Ed25519.Signature.fromBytes(sig[0..64].*).verifyStrict(msg, pk) catch return false;
             return true;
         },
-        inline .ES256, .ES384 => |a| {
-            const S = if (a == .ES256) P256 else P384;
+        inline .es256, .es384 => |a| {
+            const S = if (a == .es256) P256 else P384;
             if (sig.len != S.Signature.encoded_length) return false;
             const pk = S.PublicKey.fromSec1(k.publicBytes()) catch return false;
             S.Signature.fromBytes(sig[0..S.Signature.encoded_length].*).verify(msg, pk) catch return false;
             return true;
         },
+        .mldsa87 => {
+            const len = MlDsa87.Signature.encoded_length;
+            if (sig.len != len) return false;
+            const pk = MlDsa87.PublicKey.fromBytes(k.public[0..MlDsa87.PublicKey.encoded_length].*) catch return false;
+            const s = MlDsa87.Signature.fromBytes(sig[0..len].*) catch return false;
+            s.verify(msg, pk) catch return false;
+            return true;
+        },
         inline else => |a| {
             const H = rsaHash(a);
-            const pss = comptime std.mem.startsWith(u8, @tagName(a), "PS");
+            const pss = comptime std.mem.startsWith(u8, @tagName(a), "ps");
             return switch (k.n.len) {
                 inline 256, 384, 512 => |len| rsaVerify(len, k, H, pss, msg, sig),
                 else => false,
@@ -876,9 +1193,9 @@ pub fn verify(k: *const Key, alg: Algorithm, msg: []const u8, sig: []const u8) b
 
 fn rsaHash(comptime a: Algorithm) type {
     return switch (a) {
-        .RS256, .PS256 => Sha256,
-        .RS384, .PS384 => Sha384,
-        .RS512, .PS512 => Sha512,
+        .rs256, .ps256 => Sha256,
+        .rs384, .ps384 => Sha384,
+        .rs512, .ps512 => Sha512,
         else => unreachable,
     };
 }
@@ -1058,4 +1375,44 @@ test "Ed25519 keys round trip through DER" {
     const back2 = try fromDer(der.items);
     try std.testing.expect(!back2.private);
     try std.testing.expectEqualSlices(u8, k.publicBytes(), back2.publicBytes());
+}
+
+test "ML-DSA-87 and ML-KEM-1024 keys round trip through DER and raw bytes" {
+    const gpa = std.testing.allocator;
+    inline for (.{ Kind.mldsa87, Kind.mlkem1024 }) |kind| {
+        const seed: [64]u8 = @splat(9);
+        const k = try mlPrivate(kind, seed[0..scalarLen(kind)], null);
+        var der: std.ArrayList(u8) = .empty;
+        defer der.deinit(gpa);
+        try toDer(&k, gpa, &der);
+        const back = try fromDer(der.items);
+        try std.testing.expect(back.private and back.kind == kind and !back.expanded);
+        try std.testing.expectEqualSlices(u8, k.secretBytes(), back.secretBytes());
+        try std.testing.expectEqualSlices(u8, k.publicBytes(), back.publicBytes());
+        const pub_k = k.toPublic();
+        der.clearRetainingCapacity();
+        try toDer(&pub_k, gpa, &der);
+        const back_pub = try fromDer(der.items);
+        try std.testing.expect(!back_pub.private);
+        try std.testing.expectEqualSlices(u8, k.publicBytes(), back_pub.publicBytes());
+        const raw = try fromRaw(kind, k.publicBytes());
+        try std.testing.expectEqualSlices(u8, k.publicBytes(), raw.publicBytes());
+        // A public key one byte short is no key.
+        try std.testing.expectError(error.InvalidKey, fromRaw(kind, k.publicBytes()[1..]));
+    }
+}
+
+test "ML-KEM-1024 encapsulation matches decapsulation" {
+    const seed: [64]u8 = @splat(3);
+    const k = try mlPrivate(.mlkem1024, &seed, null);
+    const m: [encaps_seed_length]u8 = @splat(5);
+    var ct: [ciphertext_length]u8 = undefined;
+    var sent: [shared_length]u8 = undefined;
+    var got: [shared_length]u8 = undefined;
+    try encapsulate(&k, &m, &ct, &sent);
+    try decapsulate(&k, &ct, &got);
+    try std.testing.expectEqualSlices(u8, &sent, &got);
+    ct[0] ^= 1;
+    try decapsulate(&k, &ct, &got);
+    try std.testing.expect(!std.mem.eql(u8, &sent, &got));
 }

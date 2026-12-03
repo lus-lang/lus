@@ -447,11 +447,14 @@ end
 targets[#targets + 1] = {
     name = "crypto.importkey",
     seeds = {
-        crypto.keypair("P-256"):export("der"),
-        (crypto.keypair("P-384")):public():export("der"),
+        crypto.keypair("p-256"):export("der"),
+        (crypto.keypair("p-384")):public():export("der"),
         crypto.importkey(
             "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n"
         ):export("der"),
+        crypto.keypair("ml-dsa-87"):export("der"),
+        crypto.keypair("ml-kem-1024"):export("der"),
+        (crypto.keypair("ml-kem-1024")):public():export("der"),
     },
     run = function(v)
         local ok, key = catch crypto.importkey(v)

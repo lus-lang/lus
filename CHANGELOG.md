@@ -47,7 +47,7 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
   - `crypto.hmac`: Returns the HMAC of data under a key.
   - `crypto.equal`: Compares two byte sequences in time that depends only on their lengths.
   - `crypto.keypair`: Returns a new secret key and its public key.
-  - `crypto.importkey`: Reads an RSA, EC, or Ed25519 key.
+  - `crypto.importkey`: Reads an RSA, EC, Ed25519, ML-DSA-87, or ML-KEM-1024 key.
   - `crypto.sign`: Returns the signature of a message under a secret key.
   - `crypto.verify`: Checks the signature of a message against a public key.
   - `crypto.pbkdf2`: Derives a key from a password with PBKDF2.
@@ -59,6 +59,11 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
   - `crypto.random`: Returns bytes from the secure random source of the operating system.
   - `crypto.uuid`: Returns a new UUID.
   - `crypto.ulid`: Returns a new ULID.
+- Added the [post-quantum algorithms](/manual/crypto#post-quantum-signatures) ML-DSA-87 of FIPS 204 and ML-KEM-1024 of FIPS 203 to the `crypto` library, with keys in raw bytes and in the PKIX layouts of RFC 9881 and RFC 9935.
+  - `crypto.keypair`: Returns an ML-DSA-87 or ML-KEM-1024 key pair for the name `"ml-dsa-87"` or `"ml-kem-1024"`.
+  - `crypto.sign` and `crypto.verify`: Sign and verify with ML-DSA-87 keys and sign deterministically when the option `deterministic` is `true`.
+  - `crypto.encapsulate`: Returns an ML-KEM-1024 ciphertext and the shared secret it carries.
+  - `crypto.decapsulate`: Returns the shared secret of an ML-KEM-1024 ciphertext.
 - Added [`io.sqlite`](/manual/sqlite), which opens a database of the SQLite engine that the runtime embeds.
 - Added `network.serve` and `network.lines`.
   - [`network.serve`](/manual/network#http-server): Serves HTTP/1.1 or HTTPS with one detached coroutine per connection and hands an upgraded connection, such as a WebSocket, to the handler.

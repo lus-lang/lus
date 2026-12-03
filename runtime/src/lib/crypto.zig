@@ -1,7 +1,8 @@
 //! The `crypto` library: SHA-2, SHA-1, and MD5 digests, HMAC, PBKDF2 and
-//! HKDF, AES-256-GCM, Ed25519, ECDSA, and RSA signatures, secure random
-//! bytes, constant-time comparison, Argon2id password hashing, and UUID
-//! and ULID generation (spec/design/crypto.md).
+//! HKDF, AES-256-GCM, Ed25519, ECDSA, RSA, and ML-DSA-87 signatures,
+//! ML-KEM-1024 key encapsulation, secure random bytes, constant-time
+//! comparison, Argon2id password hashing, and UUID and ULID generation
+//! (spec/design/crypto.md).
 //!
 //! Every primitive comes from `std.crypto`. This file checks arguments,
 //! converts between Lus values and bytes, and writes the text forms of
@@ -54,6 +55,8 @@ const funcs = [_]aux.Reg{
     .{ .name = "encrypt", .func = encrypt },
     .{ .name = "decrypt", .func = decrypt },
     .{ .name = "importkey", .func = importkey },
+    .{ .name = "encapsulate", .func = encapsulate },
+    .{ .name = "decapsulate", .func = decapsulate },
 };
 
 const hasher_key = "crypto.hasher";
@@ -287,14 +290,19 @@ fn keypair(l: *Thread) Error!u32 {
     var seed: [32]u8 = undefined;
     const v = l.arg(1);
     if (v.tag == .string) {
-        const kind: ckey.Kind = switch (try aux.checkOption(l, 1, null, &.{ "P-256", "P-384" })) {
+        const kind: ckey.Kind = switch (try aux.checkOption(l, 1, null, &.{ "p-256", "p-384", "ml-dsa-87", "ml-kem-1024" })) {
             0 => .p256,
-            else => .p384,
+            1 => .p384,
+            2 => .mldsa87,
+            else => .mlkem1024,
         };
         var rnd: [64]u8 = undefined;
         try secureRandom(l, &rnd);
         defer std.crypto.secureZero(u8, &rnd);
-        const k = ckey.ecGenerate(kind, &rnd) catch |e| return keyError(l, e);
+        const k = switch (kind) {
+            .p256, .p384 => ckey.ecGenerate(kind, &rnd),
+            else => ckey.mlPrivate(kind, rnd[0..ckey.scalarLen(kind)], null),
+        } catch |e| return keyError(l, e);
         try l.push(try newKey(l, k));
         try l.push(try newKey(l, k.toPublic()));
         return 2;
@@ -312,11 +320,12 @@ fn keypair(l: *Thread) Error!u32 {
 
 /// The algorithm argument `i` of `sign` or `verify` for the key `k`.
 fn keyAlgorithm(l: *Thread, i: u32, k: *const ckey.Key) Error!ckey.Algorithm {
+    if (k.kind == .mlkem1024) return aux.argError(l, 1, "signature key expected", .{});
     if (l.arg(i).isNil()) {
         return ckey.impliedAlgorithm(k.kind) orelse aux.argError(l, i, "RSA key requires an algorithm", .{});
     }
     const alg: ckey.Algorithm = @fromBackingInt(@intCast(try aux.checkOption(l, i, null, &ckey.algorithm_names)));
-    if (!ckey.fits(k.kind, alg)) return aux.argError(l, i, "algorithm '{s}' does not fit {s} key", .{ @tagName(alg), kindPhrase(k.kind) });
+    if (!ckey.fits(k.kind, alg)) return aux.argError(l, i, "algorithm '{s}' does not fit {s} key", .{ ckey.algorithmName(alg), kindPhrase(k.kind) });
     return alg;
 }
 
@@ -326,6 +335,8 @@ fn kindPhrase(kind: ckey.Kind) []const u8 {
         .p256 => "a P-256",
         .p384 => "a P-384",
         .ed25519 => "an Ed25519",
+        .mldsa87 => "an ML-DSA-87",
+        .mlkem1024 => "an ML-KEM-1024",
     };
 }
 
@@ -334,7 +345,18 @@ fn kindPhrase(kind: ckey.Kind) []const u8 {
 fn checkEdAlgorithm(l: *Thread, i: u32) Error!void {
     if (l.arg(i).isNil()) return;
     const alg: ckey.Algorithm = @fromBackingInt(@intCast(try aux.checkOption(l, i, null, &ckey.algorithm_names)));
-    if (alg != .EdDSA) return aux.argError(l, i, "algorithm '{s}' does not fit an Ed25519 key", .{@tagName(alg)});
+    if (alg != .eddsa) return aux.argError(l, i, "algorithm '{s}' does not fit an Ed25519 key", .{ckey.algorithmName(alg)});
+}
+
+/// Reads the options table of `sign` at argument `i` and returns true when
+/// it asks for deterministic signing.
+fn signDeterministic(l: *Thread, i: u32) Error!bool {
+    if (l.arg(i).isNil()) return false;
+    const t = try aux.checkTable(l, i);
+    const v = try aux.getField(l, t, "deterministic");
+    if (v.isNil()) return false;
+    if (v.tag != .true and v.tag != .false) return aux.argError(l, i, "option 'deterministic' must be a boolean", .{});
+    return v.tag == .true;
 }
 
 fn sign(l: *Thread) Error!u32 {
@@ -342,6 +364,8 @@ fn sign(l: *Thread) Error!u32 {
         const seed = try checkSized(l, 1, 32);
         const msg = try vector.checkData(l, 2);
         try checkEdAlgorithm(l, 3);
+        // Ed25519 signing is always deterministic.
+        _ = try signDeterministic(l, 4);
         const kp = try keyPairOf(l, seed.*);
         const sig = kp.sign(msg, null) catch return l.raiseFmt("invalid Ed25519 key", .{});
         return retBytes(l, &sig.toBytes());
@@ -350,11 +374,13 @@ fn sign(l: *Thread) Error!u32 {
     if (!k.private) return aux.argError(l, 1, "private key expected", .{});
     const msg = try vector.checkData(l, 2);
     const alg = try keyAlgorithm(l, 3, k);
+    const deterministic = try signDeterministic(l, 4);
+    if (deterministic and ckey.alwaysRandom(alg)) return aux.argError(l, 4, "algorithm '{s}' cannot sign deterministically", .{ckey.algorithmName(alg)});
     var noise: [64]u8 = undefined;
     try secureRandom(l, &noise);
     defer std.crypto.secureZero(u8, &noise);
     var out: [ckey.max_signature]u8 = undefined;
-    const sig = ckey.sign(k, alg, msg, &noise, &out) catch |e| switch (e) {
+    const sig = ckey.sign(k, alg, msg, if (deterministic) null else &noise, &out) catch |e| switch (e) {
         error.OutOfMemory => return l.raiseMem(),
         error.SignatureCheckFailed => return l.raiseFmt("RSA signature failed its verification check", .{}),
         error.InvalidKey => return l.raiseFmt("invalid key", .{}),
@@ -455,9 +481,21 @@ fn keyError(l: *Thread, e: ckey.KeyError) Error {
     };
 }
 
+/// The algorithms whose keys `crypto.importkey` reads from raw bytes.
+const raw_names = [_][]const u8{ "ed25519", "p-256", "p-384", "ml-dsa-87", "ml-kem-1024" };
+const raw_kinds = [_]ckey.Kind{ .ed25519, .p256, .p384, .mldsa87, .mlkem1024 };
+
 fn importkey(l: *Thread) Error!u32 {
     const gpa = l.g.gpa;
     const v = l.arg(1);
+    if (!l.arg(2).isNil()) {
+        const kind = raw_kinds[try aux.checkOption(l, 2, null, &raw_names)];
+        if (v.tag != .vector) return aux.typeError(l, 1, "vector");
+        const bytes = (try vector.checkVector(l, 1)).bytes.items;
+        if (!ckey.rawLengthFits(kind, bytes.len)) return aux.argError(l, 1, "vector of {s} bytes expected", .{ckey.rawLengths(kind)});
+        const raw = ckey.fromRaw(kind, bytes) catch |e| return keyError(l, e);
+        return aux.ret(l, try newKey(l, raw));
+    }
     const k: ckey.Key = switch (v.tag) {
         .vector => ckey.fromDer((try vector.checkVector(l, 1)).bytes.items),
         .table => blk: {
@@ -490,19 +528,14 @@ fn keyIndex(l: *Thread) Error!u32 {
     const name = l.arg(2);
     if (name.tag == .string) {
         const s = name.as(object.String).bytes();
-        if (std.mem.eql(u8, s, "type")) return aux.retStr(l, switch (k.kind) {
-            .rsa => "rsa",
-            .p256, .p384 => "ec",
-            .ed25519 => "ed25519",
-        });
+        if (std.mem.eql(u8, s, "type")) return aux.retStr(l, ckey.typeName(k.kind));
         if (std.mem.eql(u8, s, "private")) return aux.retBool(l, k.private);
         if (std.mem.eql(u8, s, "bits")) {
             if (k.kind != .rsa) return aux.ret(l, .nil);
             return aux.ret(l, Value.int(@intCast(k.bits())));
         }
         if (std.mem.eql(u8, s, "curve")) {
-            if (k.kind == .rsa) return aux.ret(l, .nil);
-            return aux.retStr(l, ckey.curveName(k.kind));
+            return if (ckey.curveName(k.kind)) |c| aux.retStr(l, c) else aux.ret(l, .nil);
         }
     }
     return aux.ret(l, tables.get(extTable(l, key_methods_key), name));
@@ -514,7 +547,7 @@ fn keyToString(l: *Thread) Error!u32 {
     const vis = if (k.private) "private" else "public";
     const s = switch (k.kind) {
         .rsa => std.fmt.bufPrint(&buf, "crypto.key: rsa {d} {s}", .{ k.bits(), vis }),
-        else => std.fmt.bufPrint(&buf, "crypto.key: {s} {s}", .{ ckey.curveName(k.kind), vis }),
+        else => std.fmt.bufPrint(&buf, "crypto.key: {s} {s}", .{ ckey.curveName(k.kind) orelse ckey.typeName(k.kind), vis }),
     } catch unreachable;
     return aux.retStr(l, s);
 }
@@ -525,12 +558,20 @@ fn keyPublic(l: *Thread) Error!u32 {
     return aux.ret(l, try newKey(l, k.toPublic()));
 }
 
-/// `key:export([format])` writes the key as PEM text, DER bytes, or a JWK
-/// table.
+/// `key:export([format])` writes the key as PEM text, DER bytes, a JWK
+/// table, or its raw bytes.
 fn keyExport(l: *Thread) Error!u32 {
     const k = try checkSelfKey(l);
-    const format = try aux.checkOption(l, 2, "pem", &.{ "pem", "der", "jwk" });
+    const format = try aux.checkOption(l, 2, "pem", &.{ "pem", "der", "jwk", "raw" });
     const gpa = l.g.gpa;
+    switch (format) {
+        3 => {
+            const raw = ckey.toRaw(k) orelse return aux.argError(l, 2, "an RSA key has no raw form", .{});
+            return retBytes(l, raw);
+        },
+        2 => if (!ckey.hasJwk(k.kind)) return aux.argError(l, 2, "{s} key has no JWK form", .{kindPhrase(k.kind)}),
+        else => {},
+    }
     switch (format) {
         0, 1 => {
             var out: std.ArrayList(u8) = .empty;
@@ -555,6 +596,48 @@ fn keyExport(l: *Thread) Error!u32 {
             return 1;
         },
     }
+}
+
+// ---------------------------------------------------------------------
+// Key encapsulation
+
+/// The ML-KEM-1024 key argument `i` of `encapsulate` or `decapsulate`.
+fn checkKemKey(l: *Thread, i: u32) Error!*ckey.Key {
+    const k = toKey(l, l.arg(i)) orelse return aux.typeError(l, i, key_key);
+    if (k.kind != .mlkem1024) return aux.argError(l, i, "ML-KEM key expected", .{});
+    return k;
+}
+
+/// `crypto.encapsulate(key [, seed])` returns a ciphertext and the shared
+/// secret it carries. The 32-byte seed is the message m of FIPS 203, for
+/// known-answer tests.
+fn encapsulate(l: *Thread) Error!u32 {
+    const k = try checkKemKey(l, 1);
+    var m: [ckey.encaps_seed_length]u8 = undefined;
+    defer std.crypto.secureZero(u8, &m);
+    if (l.arg(2).isNil()) {
+        try secureRandom(l, &m);
+    } else {
+        m = (try checkSized(l, 2, ckey.encaps_seed_length)).*;
+    }
+    var ct: [ckey.ciphertext_length]u8 = undefined;
+    var secret: [ckey.shared_length]u8 = undefined;
+    defer std.crypto.secureZero(u8, &secret);
+    ckey.encapsulate(k, &m, &ct, &secret) catch |e| return keyError(l, e);
+    try l.push(Value.obj(.vector, try vector.newVector(l, &ct)));
+    try l.push(Value.obj(.vector, try vector.newVector(l, &secret)));
+    return 2;
+}
+
+/// `crypto.decapsulate(key, ciphertext)` returns the shared secret.
+fn decapsulate(l: *Thread) Error!u32 {
+    const k = try checkKemKey(l, 1);
+    if (!k.private) return aux.argError(l, 1, "private key expected", .{});
+    const ct = try checkSized(l, 2, ckey.ciphertext_length);
+    var secret: [ckey.shared_length]u8 = undefined;
+    defer std.crypto.secureZero(u8, &secret);
+    ckey.decapsulate(k, ct, &secret) catch |e| return keyError(l, e);
+    return retBytes(l, &secret);
 }
 
 // ---------------------------------------------------------------------
