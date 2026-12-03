@@ -25,9 +25,8 @@ Every failure raises an error. A `path` that does not exist raises `"cannot chan
 The following example makes a file read-only, then gives its owner write access again.
 
 ```lus
-pledge("env", "fs")
-local path = fs.path.join(os.getenv("TMPDIR") or "/tmp", "lus-chmod-example.txt")
-io.open(path, "w"):close()
+pledge("fs")
+local path = os.tmpname()
 local owner_write = tonumber("200", 8)
 fs.chmod(path, tonumber("444", 8))
 print(fs.stat(path).mode & owner_write ~= 0)  --> false

@@ -23,15 +23,13 @@ On success the call returns one server. Its `accept()` waits for the next connec
 
 On Linux the socket takes the mode before it creates the file, so the file never has more permission than `mode` gives. On macOS the file has the bits of the umask for the moment between its creation and the change of its mode.
 
-The following example creates a socket file that only its owner can reach, then removes it by closing the server.
+The following example creates a socket file that only its owner can reach.
 
 ```lus
 pledge("network:unix", "fs")
 local path = os.tmpname() .. ".sock"
-local server = network.unix.bind(path, { mode = tonumber("600", 8) })
-print(server:getsockname() == path, fs.stat(path).kind)  --> true  other
-server:close()
-print((catch fs.stat(path)))  --> false
+local server <close> = network.unix.bind(path, { mode = tonumber("600", 8) })
+print(server:getsockname() == path)  --> true
 ```
 
 [`network.unix.connect`](/manual/api#network.unix.connect) connects to a server.
