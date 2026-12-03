@@ -3313,6 +3313,105 @@ The `catch` expression captures the error object, as [Error handling](/manual/gu
     source = "stdlib/base/error.md",
     stability = "stable",
   },
+  ["fd_handle"] = {
+    children = {
+      "fd_handle:file",
+      "fd_handle:socket",
+    },
+    kind = "type",
+    module = "network.unix",
+    name = "fd_handle",
+    parent = nil,
+    receiver_type = true,
+    short_name = "fd_handle",
+    synthetic = true,
+  },
+  ["fd_handle:file"] = {
+    children = {},
+    description = [[
+Returns an open file over the descriptor of an fd handle, which then owns the descriptor.
+
+`mode` is `"r"`, the default, for a file that reads, or `"w"` for a file that writes. The file has the methods of a file of `io.open` that reads or writes, whose operations block the thread while they wait. The handle is closed afterwards, and closing the file closes the descriptor.
+
+An unknown mode raises a bad argument error. A handle that is closed raises `"attempt to use a closed fd handle"`. The method needs no permission.
+
+The following POSIX example writes through a descriptor that arrived over a socket.
+
+```lus nocheck
+pledge("network:unix", "fs")
+local path = os.tmpname()
+local left, right = network.unix.pair()
+local out <close> = io.open(path, "w")
+left:sendfds("f", { out })
+right:receive(1)
+local file <close> = right:takefds()[1]:file("w")
+file:write("written by the receiver")
+file:close()
+out:close()
+local check <close> = io.open(path)
+print(check:read("a"))  --> written by the receiver
+```]],
+    kind = "function",
+    module = "network.unix",
+    name = "fd_handle:file",
+    origin = "lus",
+    params = {
+      {
+        name = "mode",
+        optional = true,
+        type = "string",
+      },
+    },
+    parent = "fd_handle",
+    receiver = "fd_handle",
+    returns = {
+      {
+        type = "file",
+      },
+    },
+    short_name = "file",
+    since = "2.0.0",
+    source = "stdlib/network/unix/fd_file.md",
+    stability = "unstable",
+  },
+  ["fd_handle:socket"] = {
+    children = {},
+    description = [[
+Returns the socket that the descriptor of an fd handle holds, which then owns the descriptor.
+
+The call reads the family and the type of the socket from the system, as [`network.fromfd`](/manual/api#network.fromfd) does, and returns a Unix stream socket, a Unix server, a message socket, a TCP socket, a TCP server, or a UDP socket. The handle is closed afterwards, and closing the new object closes the descriptor.
+
+A descriptor that is not a socket raises `"socket: descriptor N is not a socket"` and leaves the handle open, so the program may still call [`fd_handle:file`](/manual/api#fd_handle:file) or `close`. A socket of another family or type raises an error as well. A handle that is closed raises `"attempt to use a closed fd handle"`. The method needs no permission, since the descriptor reached the program in a message of a socket it holds.
+
+The following POSIX example turns a received descriptor into a socket.
+
+```lus nocheck
+pledge("network:unix")
+local left, right = network.unix.pair()
+local mine, theirs = network.unix.pair()
+left:sendfds("s", { theirs })
+right:receive(1)
+local got <close> = right:takefds()[1]:socket()
+got:send("over the passed socket\n")
+print(vector.tostring(mine:receive()))  --> over the passed socket
+```]],
+    kind = "function",
+    module = "network.unix",
+    name = "fd_handle:socket",
+    origin = "lus",
+    params = {},
+    parent = "fd_handle",
+    receiver = "fd_handle",
+    returns = {
+      {
+        type = "unix_socket|unix_server|unix_packet|tcp_socket|tcp_server|udp_socket",
+      },
+    },
+    short_name = "socket",
+    since = "2.0.0",
+    source = "stdlib/network/unix/fd_socket.md",
+    stability = "unstable",
+  },
   ["file"] = {
     children = {
       "file:isatty",
@@ -6800,11 +6899,13 @@ The `<` operator compares the same integers as signed values. [`math.maxinteger`
   ["network"] = {
     children = {
       "network.fetch",
+      "network.fromfd",
       "network.lines",
       "network.serve",
       "network.tcp",
       "network.tls",
       "network.udp",
+      "network.unix",
     },
     kind = "module",
     module = "network",
@@ -6944,6 +7045,56 @@ server:close()
     since = "0.1.0",
     source = "stdlib/network/fetch.md",
     stability = "stable",
+  },
+  ["network.fromfd"] = {
+    children = {},
+    description = [[
+Wraps the socket that the inherited descriptor `fd` holds and returns it as an object of the `network` library.
+
+A service manager that starts a program with socket activation passes the sockets of the program as the descriptors 3 to 2 + n and sets the environment variable `LISTEN_FDS` to n, so a program reads `LISTEN_FDS` and calls `network.fromfd` for each number. The call reads the family and the type of the socket from the system. A listening Unix socket becomes a Unix server, a connected Unix stream socket a Unix stream socket, and a datagram or seqpacket Unix socket a message socket. A listening TCP socket becomes a TCP server, a connected TCP socket a TCP socket, and a UDP socket a UDP socket. The object owns the descriptor from then on, so closing it closes the descriptor, and the call makes the descriptor close-on-exec. A Unix server from `fromfd` leaves its socket file in place when it closes.
+
+`fd` is an integer from 0 through 2147483647. A descriptor that is not open raises `"fromfd: descriptor N is not open"`, a descriptor that is not a socket raises `"fromfd: descriptor N is not a socket"`, and a socket of another family or type raises an error as well. The call requires `network:fd` for the number, so `network:fd=3` allows `network.fromfd(3)` alone and `network:fd` without a value allows every number. Windows raises `"fromfd is not available on Windows"`.
+
+The following POSIX example starts a child that receives one end of a socket pair as its descriptor 3 and writes to it.
+
+```lus nocheck
+pledge("network:unix", "exec", "env:write")
+local mine, theirs = network.unix.pair()
+local code = "local s <close> = network.fromfd(3) s:send(`$(os.getenv('LISTEN_FDS'))\\n`)"
+local child <close> = os.spawn({ arg[-1], "-Pnetwork:fd=3", "-Penv:read", "-e", code }, {
+    fds = { [3] = theirs },
+    listen = true,
+})
+theirs:close()
+print(vector.tostring(mine:receive()))  --> 1
+```
+
+[`os.spawn`](/manual/api#os.spawn) describes the options `fds` and `listen`.
+
+**Requires pledge:** `network:fd`]],
+    kind = "function",
+    module = "network",
+    name = "network.fromfd",
+    origin = "lus",
+    params = {
+      {
+        name = "fd",
+        type = "integer",
+      },
+    },
+    parent = "network",
+    pledges = {
+      "network:fd",
+    },
+    returns = {
+      {
+        type = "unix_socket|unix_server|unix_packet|tcp_socket|tcp_server|udp_socket",
+      },
+    },
+    short_name = "fromfd",
+    since = "2.0.0",
+    source = "stdlib/network/fromfd.md",
+    stability = "unstable",
   },
   ["network.lines"] = {
     children = {},
@@ -7535,6 +7686,277 @@ print(vector.tostring(data), address)  --> hello  127.0.0.1
     source = "stdlib/network/udp/open.md",
     stability = "stable",
   },
+  ["network.unix"] = {
+    children = {
+      "network.unix.bind",
+      "network.unix.connect",
+      "network.unix.open",
+      "network.unix.pair",
+    },
+    description = [[
+The `network.unix` table opens Unix domain sockets, which connect processes on the same machine through a path in the file system. [`network.unix.connect`](/manual/api#network.unix.connect) connects to a listening socket, [`network.unix.bind`](/manual/api#network.unix.bind) listens, [`network.unix.open`](/manual/api#network.unix.open) opens a datagram socket, and [`network.unix.pair`](/manual/api#network.unix.pair) makes two sockets connected to each other.
+
+A Unix socket has one of three types, which the `type` option of `connect` and `bind` names. A `"stream"` socket, the default, carries a stream of bytes as a TCP connection does. A `"datagram"` socket carries separate messages that each name their destination. A `"seqpacket"` socket is a connection that keeps the boundaries of the messages it carries.
+
+A _Unix stream socket_ has the methods of a [TCP socket](/manual/api#network.tcp) other than `starttls` and `tlsinfo`: `send(data, i, j)`, `receive(pattern, max_bytes)`, `settimeout(seconds)`, `getsockname()`, `getpeername()`, `reader(max_bytes)`, and `close()`, together with the coroutines `input` and `output`. It also has [`sendfds`](/manual/api#unix_socket:sendfds), [`takefds`](/manual/api#unix_socket:takefds), and [`getpeercred`](/manual/api#unix_socket:getpeercred). `getsockname` and `getpeername` return the path of the address, or `nil` for a socket that has no name, such as the client end of a connection. A _Unix server_ has the methods `accept()`, `settimeout(seconds)`, `getsockname()`, and `close()`, and `accept` returns a socket of the type of the server. A _message socket_ is a datagram or seqpacket socket, with the methods [`send`](/manual/api#unix_packet:send), [`sendto`](/manual/api#unix_packet:sendto), [`receive`](/manual/api#unix_packet:receive), `settimeout(seconds)`, `getsockname()`, `getpeername()`, `getpeercred()`, and `close()`.
+
+The operations wait as the operations of TCP sockets do. Inside a coroutine given to `coroutine.detach` a wait suspends the coroutine until the socket is ready. Anywhere else a wait blocks its caller and runs the detached coroutines in the meantime. A timeout set with `settimeout` bounds each wait. Failures return `nil` and an error object with the codes of [`network.tcp`](/manual/api#network.tcp), so a connection to a path where no socket exists has the code `"refused"` and a bind to a path in use has the code `"address"`. A method other than `close` on a closed object raises `"attempt to use a closed socket"`, or `"attempt to use a closed server"` for a server. The collector closes an object that nothing refers to any more. Closing a Unix socket closes its descriptor without a shutdown, so another process that holds a copy of the socket keeps the connection.
+
+A path names a socket file, which `bind` and `open` create. A server or a datagram socket removes the socket file that it created when it closes. A path that starts with `@` names an address in the abstract namespace of Linux, which has no file and disappears with its last socket. On any other system such a path raises `"abstract Unix socket addresses are only available on Linux"`. A path holds at most 107 bytes on Linux and 103 bytes on macOS, the size of the address structure of the system less one.
+
+A message on a Unix socket can carry open file descriptors from one process to another, which Unix systems call SCM_RIGHTS. A send takes a table of objects whose descriptors it passes: files of `io.open` and `os.spawn`, sockets and servers of the `network` library, and fd handles. A receive gives each descriptor that arrived as an _fd handle_, an object that owns the descriptor until the program takes it with [`fd_handle:socket`](/manual/api#fd_handle:socket) or [`fd_handle:file`](/manual/api#fd_handle:file). An fd handle also has the methods `fileno()`, which returns the number of the descriptor, and `close()`. Every received descriptor is close-on-exec, so no child that the program starts inherits it. A descriptor that a program never takes closes with its socket, its message, or its fd handle when the collector reclaims them, so none stays open.
+
+Every call that names a path requires `network:unix` for that path. A grant such as `network:unix=/run/app/*` matches paths as `fs:read` does, through symbolic links resolved when the grant is made. A grant of an abstract address is a pattern that starts with `@`, such as `network:unix=@app.*`, which matches abstract addresses alone. A grant of `network` without a value covers every path. A grant of `network` with a value names hosts and covers no path. A socket without a name, from `open()` or `pair()`, requires any grant of `network:unix`.
+
+Linux has every feature of this library. macOS has stream and datagram sockets, descriptors, and credentials. It raises an error for seqpacket sockets and abstract addresses. Windows has stream sockets alone, with `connect`, `bind`, `accept`, `send`, `receive`, `settimeout`, `getsockname`, `getpeername`, and `close`. Every other function raises `"NAME is not available on Windows"` or `"TYPE Unix sockets are not available on Windows"`. The WebAssembly build has no `network` library.
+
+The following example serves one line over a socket file in a detached coroutine and reads the answer.
+
+```lus
+pledge("network:unix", "fs")
+local path = os.tmpname() .. ".sock"
+local server <close> = network.unix.bind(path)
+
+local worker = coroutine.detach(coroutine.create(function()
+    local conn <close> = server:accept()
+    conn:send(`hello, $(vector.tostring(conn:receive()))\n`)
+end))
+
+local client <close> = network.unix.connect(path)
+client:send("unix\n")
+print(vector.tostring(client:receive()))  --> hello, unix
+coroutine.resume(worker)
+```
+
+[`network.fromfd`](/manual/api#network.fromfd) wraps a socket that the program inherited. The `fds` option of [`os.spawn`](/manual/api#os.spawn) passes a socket to a child.
+
+**Requires pledge:** `network:unix`]],
+    kind = "module",
+    module = "network",
+    name = "network.unix",
+    origin = "lus",
+    parent = "network",
+    pledges = {
+      "network:unix",
+    },
+    short_name = "unix",
+    since = "2.0.0",
+    source = "stdlib/network/unix/_module.md",
+    stability = "unstable",
+  },
+  ["network.unix.bind"] = {
+    children = {},
+    description = [[
+Creates a socket file at `path`, listens on it, and returns the server.
+
+`path` is the path of the socket file to create, or a name that starts with `@` for an abstract address on Linux. `options` is a table with three optional fields. `type` is `"stream"`, the default, or `"seqpacket"`. `mode` is the permission bits of the socket file as an integer from 0 through 4095, in the layout of [`fs.chmod`](/manual/api#fs.chmod). A process needs write permission on a socket file to connect to it. Without `mode` the file gets the bits that the umask of the process leaves. `backlog` is the number of connections that the system queues before `accept` takes them, which defaults to 128.
+
+On success the call returns one server. Its `accept()` waits for the next connection and returns a Unix stream socket, or a message socket for a seqpacket server. The server removes its socket file when it closes. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)). A path where a file exists already has the code `"address"` and the message `"cannot bind to PATH: Address already in use"`, so a program that replaces a stale socket file removes it first with [`fs.remove`](/manual/api#fs.remove). A directory that does not exist has the code `"refused"` and the message `"cannot bind to PATH: No such file or directory"`. The type `"datagram"` raises a bad argument error, since a datagram socket binds with [`network.unix.open`](/manual/api#network.unix.open). A `mode` with an abstract address raises a bad argument error as well. The call requires `network:unix` for `path`.
+
+On Linux the socket takes the mode before it creates the file, so the file never has more permission than `mode` gives. On macOS the file has the bits of the umask for the moment between its creation and the change of its mode.
+
+The following example creates a socket file that only its owner can reach, then removes it by closing the server.
+
+```lus
+pledge("network:unix", "fs")
+local path = os.tmpname() .. ".sock"
+local server = network.unix.bind(path, { mode = tonumber("600", 8) })
+print(server:getsockname() == path, fs.stat(path).kind)  --> true  other
+server:close()
+print((catch fs.stat(path)))  --> false
+```
+
+[`network.unix.connect`](/manual/api#network.unix.connect) connects to a server.
+
+**Requires pledge:** `network:unix`]],
+    kind = "function",
+    module = "network.unix",
+    name = "network.unix.bind",
+    origin = "lus",
+    params = {
+      {
+        name = "path",
+        type = "string",
+      },
+      {
+        name = "options",
+        optional = true,
+        type = "table",
+      },
+    },
+    parent = "network.unix",
+    pledges = {
+      "network:unix",
+    },
+    returns = {
+      {
+        type = "unix_server",
+      },
+    },
+    short_name = "bind",
+    since = "2.0.0",
+    source = "stdlib/network/unix/bind.md",
+    stability = "unstable",
+  },
+  ["network.unix.connect"] = {
+    children = {},
+    description = [[
+Connects to the Unix socket at `path` and returns the connected socket.
+
+`path` is the path of a socket file, or a name that starts with `@` for an abstract address on Linux. `options` is a table with two optional fields. `type` is `"stream"`, the default, `"seqpacket"`, or `"datagram"`, which must match the type of the socket at `path`. `timeout` is a number of seconds that bounds the connection and becomes the timeout of the socket, and a negative number or `nil` waits without limit.
+
+On success the call returns a Unix stream socket for `"stream"`, and a message socket with a fixed peer for the other types. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)). A path where no socket exists has the code `"refused"` and the message `"cannot connect to PATH: No such file or directory"`. A path where no socket listens has the code `"refused"` and the message `"cannot connect to PATH: Connection refused"`. A server whose queue is full delays the connection until it has room. A timeout that runs out first has the code `"timeout"` and the message `"timeout while connecting to PATH"`. An empty path, a path with a zero byte, a path that is too long, an unknown type, and an unknown option raise a bad argument error. The call requires `network:unix` for `path`.
+
+The following example connects to a server and reads the address that each end reports.
+
+```lus
+pledge("network:unix", "fs")
+local path = os.tmpname() .. ".sock"
+local server <close> = network.unix.bind(path)
+local client <close> = network.unix.connect(path, { timeout = 5 })
+local conn <close> = server:accept()
+print(client:getpeername() == path, client:getsockname())  --> true  nil
+```
+
+[`network.unix.bind`](/manual/api#network.unix.bind) makes the socket that `connect` reaches.
+
+**Requires pledge:** `network:unix`]],
+    kind = "function",
+    module = "network.unix",
+    name = "network.unix.connect",
+    origin = "lus",
+    params = {
+      {
+        name = "path",
+        type = "string",
+      },
+      {
+        name = "options",
+        optional = true,
+        type = "table",
+      },
+    },
+    parent = "network.unix",
+    pledges = {
+      "network:unix",
+    },
+    returns = {
+      {
+        type = "unix_socket|unix_packet",
+      },
+    },
+    short_name = "connect",
+    since = "2.0.0",
+    source = "stdlib/network/unix/connect.md",
+    stability = "unstable",
+  },
+  ["network.unix.open"] = {
+    children = {},
+    description = [[
+Creates a Unix datagram socket, bound to `path` when it is given, and returns the socket.
+
+`path` is the path of the socket file to create, or a name that starts with `@` for an abstract address on Linux. Without a path the socket has no name, so it sends datagrams and receives none, since no peer can address it. `options` is a table with one optional field, `mode`, the permission bits of the socket file as [`network.unix.bind`](/manual/api#network.unix.bind) describes them.
+
+On success the call returns one message socket, which sends with [`sendto`](/manual/api#unix_packet:sendto) and receives with [`receive`](/manual/api#unix_packet:receive). The socket removes its socket file when it closes. A failure returns `nil` and an error object, such as one with the code `"address"` and the message `"cannot bind to PATH: Address already in use"`. A bound socket requires `network:unix` for `path`. A socket without a name requires any grant of `network:unix`. Windows raises `"datagram Unix sockets are not available on Windows"`.
+
+The following POSIX example sends a datagram from a socket without a name, as a service sends its status to a service manager.
+
+```lus nocheck
+pledge("network:unix", "fs")
+local path = os.tmpname() .. ".sock"
+local manager <close> = network.unix.open(path)
+local service <close> = network.unix.open()
+service:sendto("READY=1", path)
+local data, sender = manager:receive()
+print(vector.tostring(data), sender)  --> READY=1  nil
+```
+
+[`network.unix`](/manual/api#network.unix) describes the permission of abstract addresses.
+
+**Requires pledge:** `network:unix`]],
+    kind = "function",
+    module = "network.unix",
+    name = "network.unix.open",
+    origin = "lus",
+    params = {
+      {
+        name = "path",
+        optional = true,
+        type = "string",
+      },
+      {
+        name = "options",
+        optional = true,
+        type = "table",
+      },
+    },
+    parent = "network.unix",
+    pledges = {
+      "network:unix",
+    },
+    returns = {
+      {
+        type = "unix_packet",
+      },
+    },
+    short_name = "open",
+    since = "2.0.0",
+    source = "stdlib/network/unix/open.md",
+    stability = "unstable",
+  },
+  ["network.unix.pair"] = {
+    children = {},
+    description = [[
+Creates two Unix sockets connected to each other and returns both.
+
+`type` is `"stream"`, the default, `"seqpacket"`, or `"datagram"`. The two sockets have no name and no socket file. What one sends, the other receives, so a pair connects a program with a child that receives one of its sockets through the `fds` option of [`os.spawn`](/manual/api#os.spawn).
+
+On success the call returns two Unix stream sockets for `"stream"`, and two message sockets with a fixed peer for the other types. A failure of the system raises `"cannot create a socket pair: REASON"`. An unknown type raises a bad argument error. On every system other than Linux `"seqpacket"` raises `"seqpacket Unix sockets are only available on Linux"`. Windows raises `"network.unix.pair is not available on Windows"`. The call requires any grant of `network:unix`.
+
+The following POSIX example passes a line between the two ends.
+
+```lus nocheck
+pledge("network:unix")
+local left, right = network.unix.pair()
+left:send("ping\n")
+print(vector.tostring(right:receive()))  --> ping
+left:close()
+right:close()
+```
+
+[`unix_socket:sendfds`](/manual/api#unix_socket:sendfds) sends descriptors over a pair.
+
+**Requires pledge:** `network:unix`]],
+    kind = "function",
+    module = "network.unix",
+    name = "network.unix.pair",
+    origin = "lus",
+    params = {
+      {
+        name = "type",
+        optional = true,
+        type = "string",
+      },
+    },
+    parent = "network.unix",
+    pledges = {
+      "network:unix",
+    },
+    returns = {
+      {
+        name = "first",
+        type = "unix_socket|unix_packet",
+      },
+      {
+        name = "second",
+        type = "unix_socket|unix_packet",
+      },
+    },
+    short_name = "pair",
+    since = "2.0.0",
+    source = "stdlib/network/unix/pair.md",
+    stability = "unstable",
+  },
   ["next"] = {
     children = {},
     description = [[
@@ -8076,6 +8498,8 @@ Starts a program without a shell and returns a process object, or `nil` and a me
 - `stdin`, `stdout`, and `stderr` each name what the stream of the child is connected to. `"inherit"`, the default, gives the child the stream of the program. `"pipe"` connects the stream to a pipe whose other end is a field of the process object. `"null"` connects it to the null device. An open file from `io.open` connects it to that file. `stderr` also accepts `"stdout"`, which sends the errors of the child wherever its output goes, into the same pipe when `stdout` is `"pipe"`.
 - `env` is a table of strings that replaces the environment of the child. Each variable in it needs the `env:write` permission for its name. Without the option the child receives the environment of the program, including the changes that `os.setenv` made.
 - `cwd` is the working directory of the child, which needs the `fs:read` permission.
+- `fds` is a table that maps descriptor numbers of the child, from 3 through 1023, to objects whose descriptors the child receives at those numbers: files of `io.open` and `os.spawn`, sockets and servers of the `network` library, and fd handles. The child inherits each one without close-on-exec, while the program keeps its own copy open. A socket in `fds` closes its own descriptor alone from then on, so the child keeps the connection when the program closes its copy. The table holds at most 64 entries. Windows raises `"option 'fds' of os.spawn is not available on Windows"`.
+- `listen` is a boolean. When it is `true`, the child receives the descriptors of `fds` as socket activation passes them, which needs the keys of `fds` to run from 3 without gaps. The child then finds the count of descriptors in the environment variable `LISTEN_FDS` and its own process id in `LISTEN_PID`, which the runtime sets after the child starts, and `LISTEN_FDNAMES` is left out. The option needs the `env:write` permission for `LISTEN_FDS` and `LISTEN_PID`.
 
 A program that runs under an `exec` permission with a value receives the variables that make a loader, a shell, or a language runtime load code exactly as the program started with them. They include `PATH`, `ENV`, `BASH_ENV`, `IFS`, `PYTHONPATH`, `NODE_OPTIONS`, every name that begins with `LD_` or `DYLD_`, and the names of exported shell functions. When the environment of the child holds another value for one of them, `os.spawn` raises `permission "exec" denied for 'NAME': the permission names this program, and the variable 'VAR' changes what it runs`. An `exec` permission without a value sets no such limit.
 
@@ -8122,6 +8546,20 @@ local output = p.stdout:read("a")
 coroutine.resume(reader)
 print(output:sub(1, -2), errors:sub(1, -2))      --> out  err
 print(select(4, coroutine.resume(p.exit)))   --> 0
+```
+
+The following POSIX example starts a child with one end of a socket pair as its descriptor 3, which the child wraps with [`network.fromfd`](/manual/api#network.fromfd).
+
+```lus nocheck
+pledge("exec", "network:unix", "env:write")
+local mine, theirs = network.unix.pair()
+local code = "local s <close> = network.fromfd(3) s:send(`LISTEN_FDS=$(os.getenv('LISTEN_FDS'))\\n`)"
+local p <close> = os.spawn({ arg[-1], "-Pnetwork:fd=3", "-Penv:read", "-e", code }, {
+    fds = { [3] = theirs },
+    listen = true,
+})
+theirs:close()
+print(vector.tostring(mine:receive()))  --> LISTEN_FDS=1
 ```
 
 [`os.execute`](/manual/api#os.execute) runs a command line in the system shell. [`os.signal`](/manual/api#os.signal) handles the signals that the program itself receives.
@@ -12828,6 +13266,338 @@ print(from_port == select(2, sender:getsockname()))  --> true
     since = "0.1.0",
     source = "stdlib/network/udp/receive.md",
     stability = "stable",
+  },
+  ["unix_packet"] = {
+    children = {
+      "unix_packet:receive",
+      "unix_packet:send",
+      "unix_packet:sendto",
+    },
+    kind = "type",
+    module = "network.unix",
+    name = "unix_packet",
+    parent = nil,
+    receiver_type = true,
+    short_name = "unix_packet",
+    synthetic = true,
+  },
+  ["unix_packet:receive"] = {
+    children = {},
+    description = [[
+Waits for one message on a message socket and returns its data, the path of its sender, and the descriptors that came with it.
+
+`size` is an optional integer from 1 through 1048576 (1 MiB) that defaults to 8192 (8 KiB). The call returns at most `size` bytes of the message and discards the rest of it. Any other size raises `"invalid receive size: N"`.
+
+On success the call returns three values. The first is the data as a vector. The second is the path of the sending socket, `@` and its name for an abstract address, or `nil` for a sender without a name and for every message of a seqpacket socket. The third is an array of fd handles for the descriptors that came with the message, or `nil` when it carried none. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)). A timeout set with `settimeout` that runs out has the code `"timeout"` and the message `"receive timeout"`. A message that the call reads and does not return, because an error stops the call after the read, closes its descriptors. The method needs no permission.
+
+The following POSIX example receives a socket with a datagram and talks over it.
+
+```lus nocheck
+pledge("network:unix")
+local a, b = network.unix.pair("datagram")
+local mine, theirs = network.unix.pair()
+a:send("take this", { theirs })
+theirs:close()
+local data, sender, fds = b:receive()
+print(vector.tostring(data), sender, #fds)  --> take this  nil  1
+local got <close> = fds[1]:socket()
+got:send("hi\n")
+print(vector.tostring(mine:receive()))  --> hi
+```
+
+[`unix_packet:send`](/manual/api#unix_packet:send) and [`unix_packet:sendto`](/manual/api#unix_packet:sendto) send messages.]],
+    kind = "function",
+    module = "network.unix",
+    name = "unix_packet:receive",
+    origin = "lus",
+    params = {
+      {
+        name = "size",
+        optional = true,
+        type = "integer",
+      },
+    },
+    parent = "unix_packet",
+    receiver = "unix_packet",
+    returns = {
+      {
+        name = "data",
+        type = "vector",
+      },
+      {
+        name = "sender",
+        type = "string|nil",
+      },
+      {
+        name = "fds",
+        type = "table|nil",
+      },
+    },
+    short_name = "receive",
+    since = "2.0.0",
+    source = "stdlib/network/unix/receive.md",
+    stability = "unstable",
+  },
+  ["unix_packet:send"] = {
+    children = {},
+    description = [[
+Sends `data` as one message to the peer of a message socket and returns the number of bytes sent.
+
+The socket must have a fixed peer: a seqpacket socket, or a datagram socket from `connect`, `pair`, or [`network.fromfd`](/manual/api#network.fromfd). `data` is a string or a vector. `fds` is an optional array of at most 253 objects whose descriptors travel with the message, as [`unix_socket:sendfds`](/manual/api#unix_socket:sendfds) describes them.
+
+On success the call returns the length of `data` in bytes. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)), such as one with the code `"io"` and the message `"send: Message too long"` for a message larger than the system takes. A wait for room in a full queue ends with the code `"timeout"` and the message `"send timeout"` when the timeout of the socket runs out. A socket without a peer raises `"send: the socket has no peer, so it sends with sendto"`. The method needs no permission.
+
+The following example on Linux sends two messages over a seqpacket pair, which keeps them apart.
+
+```lus nocheck
+pledge("network:unix")
+local left, right = network.unix.pair("seqpacket")
+left:send("one")
+left:send("two")
+print(vector.tostring(right:receive()))  --> one
+print(vector.tostring(right:receive()))  --> two
+```
+
+[`unix_packet:sendto`](/manual/api#unix_packet:sendto) sends a datagram to a path.]],
+    kind = "function",
+    module = "network.unix",
+    name = "unix_packet:send",
+    origin = "lus",
+    params = {
+      {
+        name = "data",
+        type = "string|vector",
+      },
+      {
+        name = "fds",
+        optional = true,
+        type = "table",
+      },
+    },
+    parent = "unix_packet",
+    receiver = "unix_packet",
+    returns = {
+      {
+        type = "integer",
+      },
+    },
+    short_name = "send",
+    since = "2.0.0",
+    source = "stdlib/network/unix/send.md",
+    stability = "unstable",
+  },
+  ["unix_packet:sendto"] = {
+    children = {},
+    description = [[
+Sends `data` as one datagram to the socket at `path` and returns the number of bytes sent.
+
+`data` is a string or a vector. `path` is the path of a datagram socket, or a name that starts with `@` for an abstract address on Linux. `fds` is an optional array of at most 253 objects whose descriptors travel with the datagram, as [`unix_socket:sendfds`](/manual/api#unix_socket:sendfds) describes them.
+
+On success the call returns the length of `data` in bytes. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)): a path where no socket exists has the code `"refused"` and the message `"sendto: No such file or directory"`. A destination whose queue is full makes the call try again every 5 milliseconds, since the system reports no change of that queue, and a timeout of the socket that runs out ends the call with the code `"timeout"` and the message `"sendto timeout"`. The call raises `"sendto: a seqpacket socket sends to its peer with send"` on a seqpacket socket. It requires `network:unix` for `path`, checked for every destination.
+
+The following POSIX example sends a datagram between two bound sockets, whose receiver learns the path of the sender.
+
+```lus nocheck
+pledge("network:unix", "fs")
+local base = os.tmpname()
+local a <close> = network.unix.open(`$base.a`)
+local b <close> = network.unix.open(`$base.b`)
+a:sendto("hello", `$base.b`)
+local data, sender = b:receive()
+print(vector.tostring(data), sender == `$base.a`)  --> hello  true
+```
+
+[`unix_packet:receive`](/manual/api#unix_packet:receive) waits for a message.
+
+**Requires pledge:** `network:unix`]],
+    kind = "function",
+    module = "network.unix",
+    name = "unix_packet:sendto",
+    origin = "lus",
+    params = {
+      {
+        name = "data",
+        type = "string|vector",
+      },
+      {
+        name = "path",
+        type = "string",
+      },
+      {
+        name = "fds",
+        optional = true,
+        type = "table",
+      },
+    },
+    parent = "unix_packet",
+    pledges = {
+      "network:unix",
+    },
+    receiver = "unix_packet",
+    returns = {
+      {
+        type = "integer",
+      },
+    },
+    short_name = "sendto",
+    since = "2.0.0",
+    source = "stdlib/network/unix/sendto.md",
+    stability = "unstable",
+  },
+  ["unix_socket"] = {
+    children = {
+      "unix_socket:getpeercred",
+      "unix_socket:sendfds",
+      "unix_socket:takefds",
+    },
+    kind = "type",
+    module = "network.unix",
+    name = "unix_socket",
+    parent = nil,
+    receiver_type = true,
+    short_name = "unix_socket",
+    synthetic = true,
+  },
+  ["unix_socket:getpeercred"] = {
+    children = {},
+    description = [[
+Returns the process id, the user id, and the group id of the process at the other end of a connected Unix socket.
+
+The system records the credentials of each end when the connection is made, through SO_PEERCRED on Linux and through `getpeereid` and LOCAL_PEERPID on macOS, so a server learns who connected without trusting what the client sends. Message sockets from `accept`, `connect`, and `pair` have the same method.
+
+On success the call returns three integers. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)). The method needs no permission. Windows raises `"getpeercred is not available on Windows"`.
+
+The following POSIX example reads the credentials of the other end of a pair, which is the program itself.
+
+```lus nocheck
+pledge("network:unix")
+local left, right = network.unix.pair()
+local pid, uid, gid = left:getpeercred()
+print(pid == os.pid(), math.type(uid), math.type(gid))  --> true  integer  integer
+```
+
+[`network.unix`](/manual/api#network.unix) lists the platforms of each feature.]],
+    kind = "function",
+    module = "network.unix",
+    name = "unix_socket:getpeercred",
+    origin = "lus",
+    params = {},
+    parent = "unix_socket",
+    receiver = "unix_socket",
+    returns = {
+      {
+        name = "pid",
+        type = "integer",
+      },
+      {
+        name = "uid",
+        type = "integer",
+      },
+      {
+        name = "gid",
+        type = "integer",
+      },
+    },
+    short_name = "getpeercred",
+    since = "2.0.0",
+    source = "stdlib/network/unix/getpeercred.md",
+    stability = "unstable",
+  },
+  ["unix_socket:sendfds"] = {
+    children = {},
+    description = [[
+Sends `data` over a Unix stream socket with the descriptors of the objects in `fds` attached to its first byte, and returns the number of bytes sent.
+
+`data` is a string or a vector of at least one byte, since a stream carries descriptors together with bytes. `fds` is an array of at most 253 objects that hold descriptors: files of `io.open` and `os.spawn`, sockets and servers of the `network` library, and fd handles. The receiving process gets a copy of each descriptor, so the objects stay open in the sender. A socket in `fds` closes its own descriptor alone from then on, without the shutdown that ends a TCP connection, so the receiver keeps the connection when the sender closes its copy.
+
+On success the call returns the length of `data` in bytes after it sent all of it. A failure returns `nil` and an error object (see [`network.unix`](/manual/api#network.unix)), such as one with the code `"closed"` and the message `"send: Broken pipe"` when the peer closed its end. The descriptors go once with the first part, so a send that waits for room continues with the bytes it has not written. Empty data, an element that holds no open descriptor, and more than 253 elements raise a bad argument error. The method needs no permission. Windows raises `"sendfds is not available on Windows"`.
+
+The following POSIX example sends an open file to the other end of a pair, which reads it.
+
+```lus nocheck
+pledge("network:unix", "fs")
+local path = os.tmpname()
+local out <close> = io.open(path, "w")
+out:write("shared")
+out:close()
+local left, right = network.unix.pair()
+local file <close> = io.open(path)
+left:sendfds("f", { file })
+right:receive(1)
+local copy <close> = right:takefds()[1]:file()
+print(copy:read("a"))  --> shared
+```
+
+[`unix_socket:takefds`](/manual/api#unix_socket:takefds) takes the descriptors on the receiving end.]],
+    kind = "function",
+    module = "network.unix",
+    name = "unix_socket:sendfds",
+    origin = "lus",
+    params = {
+      {
+        name = "data",
+        type = "string|vector",
+      },
+      {
+        name = "fds",
+        type = "table",
+      },
+    },
+    parent = "unix_socket",
+    receiver = "unix_socket",
+    returns = {
+      {
+        type = "integer",
+      },
+    },
+    short_name = "sendfds",
+    since = "2.0.0",
+    source = "stdlib/network/unix/sendfds.md",
+    stability = "unstable",
+  },
+  ["unix_socket:takefds"] = {
+    children = {},
+    description = [[
+Takes the descriptors that arrived on a Unix stream socket and returns them as an array of fd handles, oldest first.
+
+Every read of a Unix stream socket collects the descriptors that arrive with the bytes it reads into a queue of the socket, so `receive` and the coroutine `input` read as they do on any stream. `takefds` empties that queue. `count` is an optional integer that limits the number of handles taken, which leaves the rest in the queue. A protocol that announces how many descriptors a message carries, such as D-Bus with its `UNIX_FDS` header field, reads the message and then takes that many.
+
+On success the call returns one array, which is empty when the queue is empty. A negative `count` raises a bad argument error. The method needs no permission. The descriptors that remain in the queue close when the socket closes.
+
+The following POSIX example sends two sockets in one message and takes one at a time.
+
+```lus nocheck
+pledge("network:unix")
+local left, right = network.unix.pair()
+local a, b = network.unix.pair()
+left:sendfds("2\n", { a, b })
+print(vector.tostring(right:receive()))  --> 2
+print(#right:takefds(1), #right:takefds())  --> 1  1
+```
+
+[`fd_handle:socket`](/manual/api#fd_handle:socket) turns a handle into a socket.]],
+    kind = "function",
+    module = "network.unix",
+    name = "unix_socket:takefds",
+    origin = "lus",
+    params = {
+      {
+        name = "count",
+        optional = true,
+        type = "integer",
+      },
+    },
+    parent = "unix_socket",
+    receiver = "unix_socket",
+    returns = {
+      {
+        type = "table",
+      },
+    },
+    short_name = "takefds",
+    since = "2.0.0",
+    source = "stdlib/network/unix/takefds.md",
+    stability = "unstable",
   },
   ["utf8"] = {
     children = {

@@ -175,11 +175,13 @@ pub const tables = [_]Table{
         .name = "network",
         .fields = &.{
             "fetch",
+            "fromfd",
             "lines",
             "serve",
             "tcp",
             "tls",
             "udp",
+            "unix",
         },
     },
     .{
@@ -199,6 +201,15 @@ pub const tables = [_]Table{
         .name = "network.udp",
         .fields = &.{
             "open",
+        },
+    },
+    .{
+        .name = "network.unix",
+        .fields = &.{
+            "bind",
+            "connect",
+            "open",
+            "pair",
         },
     },
     .{

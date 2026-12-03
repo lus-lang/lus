@@ -3,10 +3,10 @@ order: 30
 title: Network
 icon: globe
 group: library
-shortdesc: "The network library: HTTP and HTTPS requests, streamed bodies, TCP and TLS sockets, UDP sockets, timeouts, and the network.serve HTTP server."
+shortdesc: "The network library: HTTP and HTTPS requests, streamed bodies, TCP and TLS sockets, UDP sockets, Unix domain sockets, timeouts, and the network.serve HTTP server."
 ---
 
-The `network` library connects a program to other machines. [`network.fetch`](/manual/api#network.fetch) sends an HTTP or HTTPS request, which is how a program calls a web API or downloads a file. [`network.serve`](/manual/api#network.serve) answers HTTP requests, which makes the program a web server. The `network.tcp`, `network.tls`, and `network.udp` functions open sockets for every other protocol.
+The `network` library connects a program to other machines. [`network.fetch`](/manual/api#network.fetch) sends an HTTP or HTTPS request, which is how a program calls a web API or downloads a file. [`network.serve`](/manual/api#network.serve) answers HTTP requests, which makes the program a web server. The `network.tcp`, `network.tls`, and `network.udp` functions open sockets for every other protocol, and `network.unix` opens sockets that connect processes on the same machine.
 
 Data that arrives from the network is bytes, so every function that receives data returns a [vector](/manual/text#vectors). [`vector.tostring`](/manual/api#vector.tostring) decodes a vector that holds text into a string. Every function that contacts the network requires a `network` [permission](#permissions).
 
@@ -20,8 +20,10 @@ Each operation checks one part of the `network` [permission](/manual/permissions
 | `network.tcp.connect`, `network.tcp.bind`, `network.tls.connect` | `network:tcp` | `host:port` |
 | `network.udp.open`, `setsockname`, `sendto` | `network:udp` | `host:port`, or no value for an unbound socket |
 | `network.serve` | `network:server` | `host:port` of the address it serves |
+| `network.unix.connect`, `network.unix.bind`, `network.unix.open`, `sendto` | `network:unix` | The socket path, or no value for a socket without a name |
+| `network.fromfd` | `network:fd` | The descriptor number |
 
-A permission with a value permits only the hosts that match it. A program that calls one API pledges `network:http=api.example.com/**`, so a bug or a misleading input cannot make it contact another host. [Restricting a permission to values](/manual/permissions#restricting-a-permission-to-values) describes the matching rules. `sendto` checks the permission for every destination, so a UDP grant for one host never permits datagrams to another. `network.serve` also binds a TCP server, so it requires `network:tcp` for the same address.
+A permission with a value permits only the hosts that match it. The values of `network:unix` are paths, which match as the values of `fs:read` do, and a value that starts with `@` is a pattern over abstract addresses. A grant of `network` with a value names hosts alone, so it permits no Unix socket. A program that calls one API pledges `network:http=api.example.com/**`, so a bug or a misleading input cannot make it contact another host. [Restricting a permission to values](/manual/permissions#restricting-a-permission-to-values) describes the matching rules. `sendto` checks the permission for every destination, so a UDP grant for one host never permits datagrams to another. `network.serve` also binds a TCP server, so it requires `network:tcp` for the same address.
 
 ## HTTP requests
 
@@ -294,6 +296,36 @@ sender:close()
 receiver:close()
 ```
 
+## Unix domain sockets
+
+A _Unix domain socket_ connects two processes on the same machine through a path in the file system. Local services such as a system message bus, a logging daemon, or a service manager listen on such sockets, whose file permissions decide who may connect. [`network.unix`](/manual/api#network.unix) is the reference.
+
+[`network.unix.bind(path, options)`](/manual/api#network.unix.bind) creates the socket file and listens on it. [`network.unix.connect(path)`](/manual/api#network.unix.connect) connects to it. A Unix stream socket has the methods of a TCP socket, so `send`, `receive`, `settimeout`, the coroutines `input` and `output`, and `reader` work the same. The `mode` option sets the permission bits of the socket file, which the server removes when it closes.
+
+The following program serves one line over a socket file and reads the answer.
+
+```lus
+pledge("network:unix", "fs")
+local path = os.tmpname() .. ".sock"
+local server <close> = network.unix.bind(path, { mode = tonumber("600", 8) })
+
+local worker = coroutine.detach(coroutine.create(function()
+    local conn <close> = server:accept()
+    conn:send(`you said $(vector.tostring(conn:receive()))\n`)
+end))
+
+local client <close> = network.unix.connect(path)
+client:send("hello\n")
+print(vector.tostring(client:receive()))  --> you said hello
+coroutine.resume(worker)
+```
+
+A Unix socket also has the types `"datagram"` and `"seqpacket"`, which carry separate messages. [`network.unix.open(path)`](/manual/api#network.unix.open) opens a datagram socket, whose [`sendto`](/manual/api#unix_packet:sendto) sends to a path and whose [`receive`](/manual/api#unix_packet:receive) returns the data and the path of the sender. [`network.unix.pair()`](/manual/api#network.unix.pair) makes two sockets connected to each other.
+
+A message on a Unix socket can carry open files and sockets from one process to another. [`sendfds`](/manual/api#unix_socket:sendfds) sends them with the bytes of a stream. The receiver takes them with [`takefds`](/manual/api#unix_socket:takefds) as _fd handles_, which turn into a socket or a file. A server learns the process id, the user id, and the group id of a client with [`getpeercred`](/manual/api#unix_socket:getpeercred).
+
+A program that a service manager starts with sockets already open wraps each one with [`network.fromfd(n)`](/manual/api#network.fromfd). A program passes a socket to a child at a chosen number with the `fds` option of [`os.spawn`](/manual/api#os.spawn). Windows has Unix stream sockets alone. Seqpacket sockets and abstract addresses, whose paths start with `@`, exist on Linux.
+
 ## Timeouts
 
 By default, a socket operation waits until it completes, so a peer that stops answering stops the code that waits for it. A _timeout_ limits how long one operation of a socket or server may wait. `settimeout(seconds)` sets the timeout for every later operation, where `seconds` may have a fraction. `nil`, a negative value, or NaN removes the timeout. With a timeout of `0`, an operation that cannot complete at once fails at once.
@@ -314,7 +346,7 @@ server:close()
 
 ## Waiting inside detached coroutines
 
-A program that serves several connections must wait for all of them at once, which [detached coroutines](/manual/concurrency#detached-coroutines) make possible. A socket operation inside a detached coroutine suspends only that coroutine, so the other detached coroutines run until its socket is ready. An operation with this behavior is called a _suspension point_. The TCP suspension points are `connect`, `accept`, `send`, and `receive`, and those of a TLS socket add the handshake. The UDP suspension points are `receive` and `sendto`. `network.fetch` and the coroutines of streamed bodies wait the same way.
+A program that serves several connections must wait for all of them at once, which [detached coroutines](/manual/concurrency#detached-coroutines) make possible. A socket operation inside a detached coroutine suspends only that coroutine, so the other detached coroutines run until its socket is ready. An operation with this behavior is called a _suspension point_. The TCP suspension points are `connect`, `accept`, `send`, and `receive`, and those of a TLS socket add the handshake. The UDP suspension points are `receive` and `sendto`. Unix sockets wait at the same operations as the TCP and UDP sockets of their type. `network.fetch` and the coroutines of streamed bodies wait the same way.
 
 Outside a detached coroutine, the same operation blocks its caller while the detached coroutines run. A timeout limits the wait in both cases. [Suspension points](/manual/concurrency#suspension-points) describes the rules in full.
 

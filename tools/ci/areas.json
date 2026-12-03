@@ -208,7 +208,7 @@
     {
       "name": "lib-syscalls",
       "about": "Libraries that call the operating system directly, which Windows on arm64 runs as well.",
-      "paths": ["runtime/src/lib/os.zig", "runtime/src/lib/io.zig", "runtime/src/lib/fs.zig", "runtime/src/lib/process.zig", "runtime/src/lib/shell.zig", "runtime/src/lib/watch.zig", "runtime/src/lib/network.zig", "runtime/src/lib/tls.zig"],
+      "paths": ["runtime/src/lib/os.zig", "runtime/src/lib/io.zig", "runtime/src/lib/fs.zig", "runtime/src/lib/process.zig", "runtime/src/lib/shell.zig", "runtime/src/lib/watch.zig", "runtime/src/lib/network.zig", "runtime/src/lib/unix.zig", "runtime/src/lib/tls.zig"],
       "labels": ["lib"],
       "extra": ["windows-arm64"]
     },
@@ -221,9 +221,9 @@
     },
     {
       "name": "lib-net",
-      "paths": ["runtime/src/lib/network.zig", "runtime/src/lib/http.zig", "runtime/src/lib/serve.zig", "runtime/src/lib/tls.zig", "runtime/src/tls/**", "runtime/src/httpc.zig"],
+      "paths": ["runtime/src/lib/network.zig", "runtime/src/lib/unix.zig", "runtime/src/lib/http.zig", "runtime/src/lib/serve.zig", "runtime/src/lib/tls.zig", "runtime/src/tls/**", "runtime/src/httpc.zig"],
       "labels": ["lib"],
-      "tests": ["tests/conformance/network_test.lus", "tests/conformance/netcoro_test.lus", "tests/conformance/netcli_test.lus", "tests/conformance/serve_test.lus", "tests/conformance/tls_test.lus"],
+      "tests": ["tests/conformance/network_test.lus", "tests/conformance/netcoro_test.lus", "tests/conformance/netcli_test.lus", "tests/conformance/serve_test.lus", "tests/conformance/tls_test.lus", "tests/conformance/unix_test.lus"],
       "checks": ["unit", "faults"],
       "platforms": ["linux", "macos", "windows"]
     },

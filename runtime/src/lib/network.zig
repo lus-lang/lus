@@ -42,13 +42,14 @@ const vector = @import("vector.zig");
 const base = @import("base.zig");
 const coroutine = @import("coroutine.zig");
 pub const tls = @import("tls.zig");
+pub const unix = @import("unix.zig");
 const http = @import("http.zig");
 const Value = value.Value;
 const Thread = state.Thread;
 const Error = state.Error;
 const Table = object.Table;
 const Userdata = object.Userdata;
-const net = std.Io.net;
+pub const net = std.Io.net;
 const Io = std.Io;
 const posix = std.posix;
 const is_windows = builtin.os.tag == .windows;
@@ -108,6 +109,12 @@ pub const Socket = struct {
     /// `network.fetch` on it (`http.zig`).
     body: ?*http.Body = null,
     fetch: ?*http.Fetch = null,
+    /// What a Unix stream socket keeps (`unix.zig`): the descriptors it
+    /// received. Null for a TCP socket.
+    unix: ?*unix.Extra = null,
+    /// Set once the descriptor went to another process, in a message or
+    /// to a child, which shares the connection from then on.
+    passed: bool = false,
 };
 
 /// The bytes a socket received and has not returned yet. `items` is the
@@ -254,6 +261,7 @@ pub fn open(l: *Thread) Error!void {
         .{ .name = "fetch", .func = http.fetch },
         .{ .name = "serve", .func = @import("serve.zig").serve },
         .{ .name = "lines", .func = http.lines },
+        .{ .name = "fromfd", .func = unix.fromfd },
     });
     try l.push(Value.obj(.table, t));
     defer l.top -= 1;
@@ -268,10 +276,12 @@ pub fn open(l: *Thread) Error!void {
     try aux.setField(l, t, "tls", Value.obj(.table, tls_lib));
     const udp = try aux.newLib(l, .fields, "network.udp", &.{.{ .name = "open", .func = op(udpOpen) }});
     try aux.setField(l, t, "udp", Value.obj(.table, udp));
+    try unix.open(l, t);
+    try portIndexUnix(l);
     try aux.setGlobal(l, "network", Value.obj(.table, t));
 }
 
-fn makeMetatable(l: *Thread, comptime name: []const u8, comptime methods: []const aux.Reg, comptime gcf: anytype, comptime tostr: anytype) Error!void {
+pub fn makeMetatable(l: *Thread, comptime name: []const u8, comptime methods: []const aux.Reg, comptime gcf: anytype, comptime tostr: anytype) Error!void {
     const mt = try l.newTable(0, 8);
     try l.push(Value.obj(.table, mt));
     defer l.top -= 1;
@@ -295,7 +305,7 @@ fn makeMetatable(l: *Thread, comptime name: []const u8, comptime methods: []cons
     g.ext.put(g.gpa, name, mt) catch return l.raiseMem();
 }
 
-fn metatableOf(l: *Thread, comptime name: []const u8) *Table {
+pub fn metatableOf(l: *Thread, comptime name: []const u8) *Table {
     return @ptrCast(@alignCast(l.g.ext.get(name).?));
 }
 
@@ -323,7 +333,12 @@ fn newObjectUser(l: *Thread, comptime T: type, comptime name: []const u8, init: 
 pub fn toObject(l: *Thread, comptime T: type, comptime name: []const u8, v: Value) ?*T {
     if (v.tag != .userdata) return null;
     const u = v.as(Userdata);
-    if (u.metatable != metatableOf(l, name)) return null;
+    if (u.metatable != metatableOf(l, name)) {
+        // A Unix stream socket is a socket with a metatable of its own.
+        if (comptime T != Socket or !std.mem.eql(u8, name, socket_name)) return null;
+        const p = l.g.ext.get(unix.socket_name) orelse return null;
+        if (u.metatable != @as(*Table, @ptrCast(@alignCast(p)))) return null;
+    }
     return @ptrCast(@alignCast(u.data()));
 }
 
@@ -373,12 +388,12 @@ fn optPort(l: *Thread, i: u32, default: u16, allow_zero: bool) Error!u16 {
 }
 
 /// The bytes of a string or vector argument.
-fn checkData(l: *Thread, i: u32) Error![]const u8 {
+pub fn checkData(l: *Thread, i: u32) Error![]const u8 {
     if (l.arg(i).tag == .vector) return (try vector.checkVector(l, i)).bytes.items;
     return aux.checkBytes(l, i);
 }
 
-fn timeoutArg(l: *Thread, i: u32) Error!i32 {
+pub fn timeoutArg(l: *Thread, i: u32) Error!i32 {
     // nil, like a negative number, waits without limit.
     if (!l.hasArg(i) or l.arg(i).isNil()) return -1;
     const secs = try aux.checkFloat(l, i);
@@ -517,7 +532,7 @@ pub fn op(comptime f: state.NativeFn) state.NativeFn {
 }
 
 /// Fails an operation with `prefix: message` for the error `err`.
-fn failResult(l: *Thread, prefix: []const u8, err: anyerror) Error {
+pub fn failResult(l: *Thread, prefix: []const u8, err: anyerror) Error {
     return raiseFail(l, errCode(err), 0, "{s}: {s}", .{ prefix, errText(err) });
 }
 
@@ -556,7 +571,7 @@ pub fn awaitIo(l: *Thread, handle: net.Socket.Handle, dir: sched.Dir, timeout_ms
 /// What a system call that never waits reports.
 pub const Try = union(enum) { n: usize, again, fail: anyerror };
 
-fn sockError(e: posix.E) anyerror {
+pub fn sockError(e: posix.E) anyerror {
     return switch (e) {
         .CONNRESET => error.ConnectionResetByPeer,
         .CONNABORTED => error.ConnectionAborted,
@@ -610,6 +625,7 @@ pub fn againDir(s: *Socket, default: sched.Dir) sched.Dir {
 pub fn rawRecv(l: *Thread, s: *Socket, dst: []u8) Try {
     const handle = s.stream.socket.handle;
     if (faultio.netStep(faultio.receive_steps)) |k| return if (k == .eof) .{ .n = 0 } else .{ .fail = error.ConnectionResetByPeer };
+    if (s.unix != null) return unix.streamRecv(l, s, dst);
     if (comptime is_windows) {
         if (!sched.readyNow(handle, .read)) return .again;
         const n = readSome(l.g.io, s.stream, dst) catch |e| return .{ .fail = e };
@@ -631,6 +647,7 @@ pub fn rawRecv(l: *Thread, s: *Socket, dst: []u8) Try {
 pub fn rawSend(l: *Thread, s: *Socket, data: []const u8) Try {
     const handle = s.stream.socket.handle;
     if (faultio.netStep(faultio.send_steps) != null) return .{ .fail = error.ConnectionResetByPeer };
+    if (s.unix != null) return unix.streamSend(s, data);
     if (comptime is_windows) {
         if (!sched.readyNow(handle, .write)) return .again;
         return afd.sendNow(l.g.io, handle, data);
@@ -662,7 +679,7 @@ fn writeSome(io: Io, handle: net.Socket.Handle, data: []const u8) !usize {
 
 /// Keeps writes to a closed peer from raising SIGPIPE on systems whose
 /// send calls cannot suppress it per call.
-fn noSigpipe(handle: net.Socket.Handle) void {
+pub fn noSigpipe(handle: net.Socket.Handle) void {
     if (comptime is_windows) return;
     if (comptime @hasDecl(posix.SO, "NOSIGPIPE")) {
         // The system call itself, since the standard library treats some
@@ -689,7 +706,7 @@ fn closeHandle(handle: net.Socket.Handle) void {
     _ = posix.system.close(handle);
 }
 
-fn setNonblocking(fd: posix.fd_t, on: bool) void {
+pub fn setNonblocking(fd: posix.fd_t, on: bool) void {
     if (comptime is_windows) return;
     const bit: c_int = @bitCast(@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
     const cur = posix.system.fcntl(fd, posix.F.GETFL, @as(c_int, 0));
@@ -1598,7 +1615,7 @@ pub fn bindServer(l: *Thread, host: []const u8, port: u16, backlog: i64) Error!*
 /// sock:send(data, i, j): sends the part of `data` from position `i` to
 /// position `j`, characters of a string or bytes of a vector, which
 /// default to the whole, and returns the position of the last one sent.
-fn socketSend(l: *Thread) Error!u32 {
+pub fn socketSend(l: *Thread) Error!u32 {
     const s = try checkSocket(l, 1);
     const whole = try checkData(l, 2);
     const i = try aux.optInt(l, 3, 1);
@@ -1793,7 +1810,7 @@ fn recvAll(l: *Thread, s: *Socket, limit: usize) Error!u32 {
     }
 }
 
-fn socketReceive(l: *Thread) Error!u32 {
+pub fn socketReceive(l: *Thread) Error!u32 {
     const s = try checkSocket(l, 1);
     if (l.arg(2).isNumber()) {
         const n = try aux.checkInt(l, 2);
@@ -1858,6 +1875,10 @@ fn closeSocket(l: *Thread, s: *Socket) void {
     // A TLS connection tells its peer that it closes, and the rest of
     // the close works on the socket itself.
     tls.detach(l, s);
+    // A Unix socket and a socket that another process holds close their
+    // descriptor alone, since a shutdown would end the connection for
+    // every process that shares it.
+    if (s.unix != null or s.passed) return releaseSocket(l, s);
     s.stream.shutdown(io, .send) catch {};
     if (!is_windows) {
         var tmp: [1024]u8 = undefined;
@@ -1883,7 +1904,10 @@ fn closeSocket(l: *Thread, s: *Socket) void {
 pub fn releaseSocket(l: *Thread, s: *Socket) void {
     tls.drop(l, s);
     sched.forget(l.g, s.stream.socket.handle);
-    s.stream.close(l.g.io);
+    if (s.unix != null) {
+        unix.closeHandle(s.stream.socket.handle);
+        unix.freeExtra(l.g, s);
+    } else s.stream.close(l.g.io);
     if (s.owner) |server| {
         unlinkConnection(server, s);
         s.owner = null;
@@ -1907,41 +1931,44 @@ pub fn releaseSocket(l: *Thread, s: *Socket) void {
     s.closed = true;
 }
 
-fn socketClose(l: *Thread) Error!u32 {
+pub fn socketClose(l: *Thread) Error!u32 {
     const s = toObject(l, Socket, socket_name, l.arg(1)) orelse return aux.typeError(l, 1, socket_name);
     closeSocket(l, s);
     return 0;
 }
 
-fn socketGc(l: *Thread) Error!u32 {
+pub fn socketGc(l: *Thread) Error!u32 {
     if (toObject(l, Socket, socket_name, l.arg(1))) |s| closeSocket(l, s);
     return 0;
 }
 
-fn socketSettimeout(l: *Thread) Error!u32 {
+pub fn socketSettimeout(l: *Thread) Error!u32 {
     const s = try checkSocket(l, 1);
     s.timeout_ms = try timeoutArg(l, 2);
     return 0;
 }
 
-fn socketGetsockname(l: *Thread) Error!u32 {
+pub fn socketGetsockname(l: *Thread) Error!u32 {
     const s = try checkSocket(l, 1);
+    if (s.unix != null) return unix.socketName(l, s, false);
     return pushAddress(l, s.local);
 }
 
-fn socketGetpeername(l: *Thread) Error!u32 {
+pub fn socketGetpeername(l: *Thread) Error!u32 {
     const s = try checkSocket(l, 1);
+    if (s.unix != null) return unix.socketName(l, s, true);
     return pushAddress(l, s.peer);
 }
 
-fn objectTostring(l: *Thread, comptime label: []const u8, closed: bool) Error!u32 {
+pub fn objectTostring(l: *Thread, comptime label: []const u8, closed: bool) Error!u32 {
     if (closed) return aux.retStr(l, label ++ " (closed)");
     var buf: [64]u8 = undefined;
     return aux.retStr(l, std.fmt.bufPrint(&buf, label ++ " (0x{x})", .{l.arg(1).payload}) catch label);
 }
 
-fn socketTostring(l: *Thread) Error!u32 {
+pub fn socketTostring(l: *Thread) Error!u32 {
     const s = toObject(l, Socket, socket_name, l.arg(1)) orelse return aux.typeError(l, 1, socket_name);
+    if (s.unix != null) return objectTostring(l, "unixsocket", s.closed);
     return objectTostring(l, "socket", s.closed);
 }
 
@@ -2053,6 +2080,38 @@ fn udpOpen(l: *Thread) Error!u32 {
     errdefer sock.close(l.g.io);
     _ = try newObject(l, Udp, udp_name, .{ .socket = sock, .bound = bind });
     return 1;
+}
+
+/// The handle of an open UDP socket, or null for any other value.
+pub fn udpHandle(l: *Thread, v: Value) ?net.Socket.Handle {
+    const s = toObject(l, Udp, udp_name, v) orelse return null;
+    return if (s.closed) null else s.socket.handle;
+}
+
+/// Wraps the descriptor `fd` of an IPv4 or IPv6 socket bound to `addr`
+/// and pushes it: a TCP server when it listens, a TCP socket when it is a
+/// connected stream, and a UDP socket otherwise. The object owns the
+/// descriptor, which closes when the object cannot be made.
+pub fn wrapIp(l: *Thread, fd: posix.fd_t, addr: net.IpAddress, stream: bool, listening: bool) Error!void {
+    if (comptime is_windows) unreachable;
+    const sock: net.Socket = .{ .handle = fd, .address = addr };
+    errdefer closeHandle(fd);
+    noSigpipe(fd);
+    if (stream and listening) {
+        setNonblocking(fd, false);
+        _ = try newObject(l, Server, server_name, .{ .server = .{ .socket = sock, .options = {} } });
+        return;
+    }
+    if (stream) {
+        setNonblocking(fd, false);
+        var storage: Io.Threaded.PosixAddress = undefined;
+        var len: posix.socklen_t = @sizeOf(Io.Threaded.PosixAddress);
+        const peer = if (posix.errno(posix.system.getpeername(fd, &storage.any, &len)) == .SUCCESS) Io.Threaded.addressFromPosix(&storage) else addr;
+        _ = try newObject(l, Socket, socket_name, .{ .stream = .{ .socket = sock }, .local = addr, .peer = peer });
+        return;
+    }
+    setNonblocking(fd, false);
+    _ = try newObject(l, Udp, udp_name, .{ .socket = sock, .bound = true });
 }
 
 fn udpSendto(l: *Thread) Error!u32 {
@@ -2218,6 +2277,14 @@ fn acceptedStep(l: *Thread, co: *Thread, args: []const Value) Error!u32 {
         else => return failResult(l, "accept", e),
     };
     return 1;
+}
+
+/// Registers the fields `input` and `output` of Unix stream sockets.
+fn portIndexUnix(l: *Thread) Error!void {
+    const g = l.g;
+    const socket_input = aux.guarded(.methods, "network:" ++ unix.socket_name, "input", "field", socketField);
+    const socket_output = aux.guarded(.methods, "network:" ++ unix.socket_name, "output", "field", socketField);
+    if (socket_input orelse socket_output) |f| g.fields.put(g.gpa, metatableOf(l, unix.socket_name), f) catch return l.raiseMem();
 }
 
 fn socketField(l: *Thread, v: Value, key: Value) Error!?Value {
