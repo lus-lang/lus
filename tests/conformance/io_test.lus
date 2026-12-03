@@ -886,6 +886,97 @@ local function io_lines_on_an_ungranted_path_is_denied_test()
 end
 
 -- ============================================
+-- devices and FIFOs
+-- ============================================
+
+-- Handles on character devices and FIFOs read and write in order.
+
+local function skip_without_devices()
+    if os.platform() == "windows" or os.platform() == "wasi" then
+        skip("needs POSIX devices and mkfifo")
+    end
+end
+
+local function make_fifo(name)
+    pledge("exec")
+    local p = path(name)
+    assert(os.execute(`mkfifo '$p'`), "mkfifo failed")
+    return p
+end
+
+-- a FIFO opened for reading and writing reads back what the handle wrote
+local function a_fifo_reads_back_what_the_same_handle_wrote_test()
+    skip_without_devices()
+    reset_streams()
+    local f <close> = assert(io.open(make_fifo("rw.fifo"), "r+"))
+    assert(f:write("ping\n") == f)
+    assert(f:read("l") == "ping")
+    -- The second line stays in the read-ahead buffer across the write.
+    f:write("one\ntwo\n")
+    assert(f:read("l") == "one")
+    f:write("three\n")
+    assert(f:read("l") == "two")
+    assert(f:read("l") == "three")
+end
+
+-- buffered output on a FIFO goes out before the next read
+local function buffered_output_on_a_fifo_goes_out_before_the_next_read_test()
+    skip_without_devices()
+    reset_streams()
+    local f <close> = assert(io.open(make_fifo("buffered.fifo"), "r+b"))
+    assert(f:setvbuf("full"))
+    f:write("abc", 123)
+    assert(vector.tostring(f:read(6)) == "abc123")
+    assert(f:setvbuf("line"))
+    f:write("held")
+    f:write(" line\n")
+    assert(vector.tostring(f:read(10)) == "held line\n")
+end
+
+-- seeking on a FIFO fails with Illegal seek
+local function seeking_on_a_fifo_fails_with_illegal_seek_test()
+    skip_without_devices()
+    reset_streams()
+    local f <close> = assert(io.open(make_fifo("seek.fifo"), "r+"))
+
+    for _, whence in ipairs({ "set", "cur", "end" }) do
+        local pos, msg = f:seek(whence, 0)
+        assert(pos == nil and msg == "Illegal seek")
+    end
+
+    f:write("still works\n")
+    assert(f:read("l") == "still works")
+end
+
+-- /dev/null takes writes and reads as empty
+local function dev_null_takes_writes_and_reads_as_empty_test()
+    skip_without_devices()
+    reset_streams()
+    pledge("fs:read=/dev/null", "fs:write=/dev/null")
+    local f <close> = assert(io.open("/dev/null", "r+b"))
+    assert(f:setvbuf("no"))
+    assert(f:write("discarded") == f)
+    assert(f:read(16) == nil)
+    assert(f:write("again") == f)
+    assert(f:read(16) == nil)
+    local pos, msg = f:seek("set", 0)
+    assert(pos == nil and msg == "Illegal seek")
+end
+
+-- /dev/zero reads back zero bytes after a write
+local function dev_zero_reads_back_zero_bytes_after_a_write_test()
+    skip_without_devices()
+    reset_streams()
+    pledge("fs:read=/dev/zero", "fs:write=/dev/zero")
+    local f <close> = assert(io.open("/dev/zero", "r+b"))
+    assert(f:setvbuf("no"))
+    assert(f:write(string.pack(">I2I4", 0x8001, 12)) == f)
+    assert(vector.tostring(f:read(4)) == "\0\0\0\0")
+    assert(f:write("x") == f)
+    assert(vector.tostring(f:read(2)) == "\0\0")
+end
+
+-- ============================================
 -- GC finalization
 -- ============================================
 

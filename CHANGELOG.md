@@ -123,6 +123,7 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
 - Changed the interpolation of a vector to raise an error that names [`vector.tostring`](/manual/text#strings-to-bytes-and-back).
 - Changed the operations of TCP and UDP sockets, `network.fetch`, and `worker.receive` into [suspension points](/manual/concurrency#suspension-points), which let the detached coroutines run while their caller waits.
 - Changed the default of `package.path` to `./?.lus;./?/init.lus;./?.lua;./?/init.lua`, which the [`LUS_PATH`](/manual/guide#search-paths) environment variable replaces.
+- Fixed [`io.open`](/manual/api#io.open) handles on character devices and FIFOs, such as `/dev/tpmrm0` or a terminal, failing every read and write with `Unseekable`.
 - Deprecated the following functions, which `lus check` reports under the code [`deprecated`](/manual/tools#lua-idioms-with-a-lus-form).
   - `utf8.char`: `string.char` replaces it.
   - `utf8.codepoint`: `string.byte` replaces it.

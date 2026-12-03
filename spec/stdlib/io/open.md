@@ -40,4 +40,6 @@ print(file, err:match("No such file or directory"))  --> nil  No such file or di
 fs.remove(path)
 ```
 
+A regular file or a block device reads and writes at the position of the handle, which `file:seek` moves. Any other file, such as a character device like `/dev/tpmrm0` or a terminal, or a FIFO, opens as a stream that reads and writes in order on one descriptor. A handle opened with `"r+"` or `"r+b"` on a stream can write a command to a device and read its answer with no seek between the write and the read. Bytes that a line read receives past the end of its line stay buffered for the next read, even across a write. After a read finds the end of a stream, later reads return `nil` until the next write to the handle. `file:seek` on a stream returns `nil`, the message `"Illegal seek"`, and `0`.
+
 A directory opens in read mode, and the first read from it raises an error that ends in `Is a directory`. A handle declared with the `<close>` attribute closes when its variable goes out of scope. [`io.lines`](/manual/api#io.lines) opens a file for a loop, [`io.tmpfile`](/manual/api#io.tmpfile) opens an anonymous temporary file, and [`io.sqlite`](/manual/api#io.sqlite) opens a database.

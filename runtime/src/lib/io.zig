@@ -1,6 +1,8 @@
-//! The `io` library. File handles are userdata. Regular files use
-//! positional reads and writes with a position kept in the handle, so
-//! seeking is exact. Pipes and standard input use streaming reads.
+//! The `io` library. File handles are userdata. Regular files and block
+//! devices use positional reads and writes with a position kept in the
+//! handle, so seeking is exact. Every other handle is a stream: pipes,
+//! character devices such as terminals, FIFOs, sockets, and the standard
+//! files read and write in order on their descriptor and cannot seek.
 //!
 //! Text mode reads strings and validates them as WTF-8 (counts in `read`
 //! are characters). Binary mode ("b" in the mode string) reads vectors
@@ -28,7 +30,9 @@ const Userdata = object.Userdata;
 const String = object.String;
 const Table = object.Table;
 
-const Kind = enum { file, pipe, stdin, stdout, stderr };
+/// `file` reads and writes at the position of the handle. `stream` reads
+/// and writes in order, for pipes, devices, and FIFOs.
+const Kind = enum { file, stream, stdin, stdout, stderr };
 
 pub const Handle = struct {
     file: std.Io.File,
@@ -444,6 +448,9 @@ fn writeBytes(l: *Thread, h: *Handle, bytes: []const u8) ?anyerror {
         h.werr = null;
         return e;
     }
+    // A device answers a write with new input, as a TPM answers a command,
+    // so the end of the input it reported before no longer holds.
+    if (h.kind == .stream) h.eof = false;
     if (h.wmode == .no or h.nonblock) {
         if (h.wbuf.items.len > 0) if (flushHandle(g, h)) |e| return e;
         return writeThrough(g, h, bytes);
@@ -510,7 +517,7 @@ fn flushHandle(g: *state.Global, h: *Handle) ?anyerror {
             h.file.writePositionalAll(g.io, bytes, at) catch |e| return e;
             if (h.append) h.pos = at + bytes.len;
         },
-        .pipe => h.file.writeStreamingAll(g.io, bytes) catch |e| return e,
+        .stream => h.file.writeStreamingAll(g.io, bytes) catch |e| return e,
     }
     return null;
 }
@@ -620,7 +627,7 @@ const winpipe = if (builtin.os.tag == .windows) struct {
 
 /// A handle for one end of a pipe of `os.spawn`. The collector closes it.
 pub fn newPipeHandle(l: *Thread, file: std.Io.File, readable: bool, nonblock: bool) Error!Value {
-    return newHandle(l, .{ .file = file, .kind = .pipe, .readable = readable, .writable = !readable, .nonblock = nonblock });
+    return newHandle(l, .{ .file = file, .kind = .stream, .readable = readable, .writable = !readable, .nonblock = nonblock });
 }
 
 /// The file of an open io handle, or null for any other value.
@@ -701,8 +708,15 @@ pub fn openFile(l: *Thread, path: []const u8, mode: []const u8, lossy: bool) Err
             return null;
         };
     };
-    var h: Handle = .{ .file = file, .kind = .file, .readable = mi.read, .writable = mi.write, .append = mi.append, .binary = mi.binary, .lossy = lossy };
-    if (mi.append) h.pos = file.length(io) catch 0;
+    // Positional reads and writes need a file that seeks. A character
+    // device, a FIFO, or a socket refuses them, so it reads and writes in
+    // order as a pipe does.
+    const kind: Kind = if (file.stat(io)) |st| switch (st.kind) {
+        .file, .block_device => .file,
+        else => .stream,
+    } else |_| .file;
+    var h: Handle = .{ .file = file, .kind = kind, .readable = mi.read, .writable = mi.write, .append = mi.append, .binary = mi.binary, .lossy = lossy };
+    if (mi.append and kind == .file) h.pos = file.length(io) catch 0;
     return try newHandle(l, h);
 }
 
@@ -741,7 +755,7 @@ fn closeHandle(l: *Thread, h: *Handle) Error!u32 {
             try l.push(try l.newStringValue("cannot close standard file"));
             return 2;
         },
-        .pipe => {
+        .stream => {
             // A refused flush still closes the pipe, and the close reports
             // it.
             const flushed = flushHandle(l.g, h);
@@ -818,7 +832,7 @@ fn fClose(l: *Thread) Error!u32 {
 
 fn fGc(l: *Thread) Error!u32 {
     const h = toHandle(l, l.arg(1)) orelse return 0;
-    if (!h.closed and (h.kind == .file or h.kind == .pipe)) _ = try closeHandle(l, h);
+    if (!h.closed and (h.kind == .file or h.kind == .stream)) _ = try closeHandle(l, h);
     // A standard handle never closes, but its buffers go with it.
     if (h.kind == .stdin or h.kind == .stdout or h.kind == .stderr) {
         _ = flushHandle(l.g, h);
@@ -920,7 +934,7 @@ fn fSync(l: *Thread) Error!u32 {
                 syncFile(l.g.io, h.file) catch |e| return ioFail(l, e);
             }
         },
-        .stdout, .pipe, .stdin, .stderr => {},
+        .stdout, .stream, .stdin, .stderr => {},
     }
     return aux.ret(l, l.arg(1));
 }
@@ -1130,7 +1144,7 @@ fn popen(l: *Thread) Error!u32 {
     if (!@import("../vm/pledge.zig").allowedUnrestricted(l, "exec")) return l.raiseFmt("permission \"exec\" denied for popen", .{});
     const child = shell.spawn(l.g.io, l.g.gpa, cmd, if (reading) .stdout else .stdin, @import("os.zig").ownedEnviron(l.g)) catch return failResult(l, "cannot run command");
     const f = if (reading) child.stdout.? else child.stdin.?;
-    const hv = try newHandle(l, .{ .file = f, .kind = .pipe, .readable = reading, .writable = !reading, .child = child });
+    const hv = try newHandle(l, .{ .file = f, .kind = .stream, .readable = reading, .writable = !reading, .child = child });
     return aux.ret(l, hv);
 }
 
