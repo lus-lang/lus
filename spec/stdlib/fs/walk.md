@@ -17,7 +17,7 @@ returns: function
 
 Returns an iterator that visits every entry below the directory `dir`, for use in a generic `for`.
 
-Each step gives three values: the path of the entry joined to `dir`, then `"directory"` or `"file"`, then whether the entry is a symbolic link. These are the path that `fs.path.join` would build and the two results of `fs.type`, so the path opens directly. The walk is depth first. Within each directory the names are sorted by their bytes, and a directory comes before the entries inside it, so a walk of the same tree gives the same sequence on every system. A directory is read when the walk reaches it.
+Each step gives three values: the path of the entry joined to `dir`, then `"directory"` or `"file"`, then whether the entry is a symbolic link. These are the path that `fs.path.join` would build and the two results of `fs.type`, so the path opens directly. [`fs.stat`](/manual/api#fs.stat) of the path gives its size, time, and permission bits. The walk is depth first. Within each directory the names are sorted by their bytes, and a directory comes before the entries inside it, so a walk of the same tree gives the same sequence on every system. A directory is read when the walk reaches it.
 
 `options` is a table with these optional fields.
 

@@ -216,6 +216,21 @@ print(exists("."), exists("no-such-file"))  --> true  false
 
 [`fs.follow(path)`](/manual/api#fs.follow) returns the target of the symbolic link at `path` exactly as the link stores it. It raises `"'PATH' is not a symbolic link"` for any other entry. Both functions require `fs:read` for `path`.
 
+[`fs.stat(path)`](/manual/api#fs.stat) returns a table with four fields that describe an entry: `size` in bytes, `modified` as an instant of the [`time`](/manual/time) library, `kind` as `"file"`, `"directory"`, `"link"`, or `"other"`, and `mode` as the [permission bits](#permission-bits). It follows a symbolic link to its target unless the options table sets `follow` to `false`. It requires `fs:read` for `path`.
+
+```lus
+pledge("fs")
+
+local base = os.tmpname()
+local f = io.open(base, "w")
+f:write("hello")
+f:close()
+
+local info = fs.stat(base)
+print(info.kind, info.size)  --> file  5
+fs.remove(base)
+```
+
 ## Creating directories
 
 [`fs.createdirectory(path, recursive)`](/manual/api#fs.createdirectory) creates a directory. Without `recursive`, the parent must exist and `path` must not. Otherwise the call raises `"cannot create directory 'PATH': parent does not exist"` or `"cannot create directory 'PATH': already exists"`.
@@ -340,6 +355,25 @@ fs.remove(base)
 ```
 
 `fs.createlink` requires `fs:write` for both `link` and `target`, so a script cannot create a link that points outside the paths it may write. A failure raises an error of the form `"failed to create symlink 'LINK' -> 'TARGET': REASON"`.
+
+## Permission bits
+
+The `mode` field of `fs.stat` holds the permission bits of an entry as an integer, in the layout that `chmod` and `ls -l` show in octal: the read, write, and execute bits of the owner, the group, and others, with the setuid, setgid, and sticky bits above them. [`fs.chmod(path, mode)`](/manual/api#fs.chmod) sets them. `tonumber("755", 8)` converts the octal notation to an integer. `string.format("%o", mode)` converts an integer back.
+
+The following program marks a script as executable, which a package manager does for each program it installs, and reads the bits back.
+
+```lus
+pledge("fs")
+
+local base = os.tmpname()
+fs.chmod(base, tonumber("755", 8))
+print(string.format("%o", fs.stat(base).mode))  -- 755 on Linux and macOS, 666 on Windows
+fs.remove(base)
+```
+
+`fs.chmod` follows a symbolic link and changes the mode of its target, as the `chmod` command does. It requires `fs:write` for `path` and raises `"cannot change mode of 'PATH': REASON"` when the system refuses the change, such as for a file that another user owns.
+
+Windows keeps a read-only attribute in place of permission bits. There `fs.stat` reports octal 444 for a read-only entry and octal 666 for any other, with octal 111 added for a directory. `fs.chmod` sets the read-only attribute there exactly when `mode` leaves out the write bit of the owner (octal 200). The [WebAssembly build](/manual/webassembly) reports the same values for its file system, which keeps no permissions. Its `fs.chmod` raises an error.
 
 ## Paths
 

@@ -1,4 +1,4 @@
--- `fs.stat` (spec/stdlib/fs/stat.md).
+-- `fs.stat` and `fs.chmod` (spec/stdlib/fs/stat.md, spec/stdlib/fs/chmod.md).
 pledge("fs", "env")
 
 -- The directory takes its name from a file that os.tmpname created
@@ -56,4 +56,185 @@ local function a_missing_path_raises_test()
     local ok, err = catch fs.stat(`$dir-missing`)
     assert(not ok and err:find("does not exist", 1, true))
     assert(not catch fs.stat(dir, { follow = "no" }))
+end
+
+-- Modes are written in octal, as `chmod` takes them.
+local function octal(text)
+    return tonumber(text, 8)
+end
+
+local platform = os.platform()
+local posix = platform ~= "windows" and platform ~= "wasi"
+
+local function needs_posix()
+    if not posix then
+        skip("POSIX permission bits")
+    end
+end
+
+local function new_file(name)
+    fs.createdirectory(dir, true)
+    local path = fs.path.join(dir, name)
+    io.open(path, "w"):close()
+    return path
+end
+
+local function a_file_round_trips_its_mode_test()
+    needs_posix()
+    local path = new_file("m.txt")
+    fs.chmod(path, octal("755"))
+    assert(fs.stat(path).mode == octal("755"))
+    fs.chmod(path, octal("644"))
+    assert(fs.stat(path).mode == octal("644"))
+    fs.chmod(path, 0)
+    assert(fs.stat(path).mode == 0)
+    fs.remove(dir, true)
+end
+
+local function a_directory_round_trips_its_mode_test()
+    needs_posix()
+    local sub = fs.path.join(dir, "sub")
+    fs.createdirectory(sub, true)
+    fs.chmod(sub, octal("700"))
+    assert(fs.stat(sub).mode == octal("700"))
+    fs.chmod(sub, octal("755"))
+    assert(fs.stat(sub).mode == octal("755"))
+    fs.remove(dir, true)
+end
+
+-- Linux keeps the setuid bit and the sticky bit that the owner sets. It
+-- clears the setgid bit when the group of the entry is not one of the
+-- groups of the caller. Other systems may clear any of the three for a
+-- caller who is not root, which leaves only the permission bits certain.
+local function expect_mode(path, mode, special)
+    local got = fs.stat(path).mode
+
+    if special ~= octal("2000") and platform == "linux" then
+        assert(got == mode | special, string.format("%o", got))
+    else
+        assert(got == mode | special or got == mode, string.format("%o", got))
+    end
+end
+
+local function the_special_bits_round_trip_test()
+    needs_posix()
+    local path = new_file("tool")
+    fs.chmod(path, octal("4755"))
+    expect_mode(path, octal("755"), octal("4000"))
+
+    local shared = fs.path.join(dir, "shared")
+    fs.createdirectory(shared)
+    fs.chmod(shared, octal("1777"))
+    expect_mode(shared, octal("777"), octal("1000"))
+    fs.chmod(shared, octal("2755"))
+    expect_mode(shared, octal("755"), octal("2000"))
+    fs.chmod(shared, octal("755"))
+    fs.remove(dir, true)
+end
+
+local function chmod_follows_a_link_test()
+    needs_posix()
+    local target = new_file("t.txt")
+    fs.chmod(target, octal("600"))
+    local link = fs.path.join(dir, "l")
+    fs.createlink(link, "t.txt")
+    fs.chmod(link, octal("640"))
+    assert(fs.stat(target).mode == octal("640"))
+    assert(fs.stat(link).mode == octal("640"))
+    local own = fs.stat(link, { follow = false })
+    assert(own.kind == "link")
+    assert(math.type(own.mode) == "integer" and own.mode >= 0 and own.mode <= octal("7777"))
+    fs.remove(dir, true)
+end
+
+local function the_owner_write_bit_round_trips_everywhere_test()
+    if platform == "wasi" then
+        skip("the WebAssembly file system keeps no permissions")
+    end
+
+    local path = new_file("w.txt")
+    fs.chmod(path, octal("444"))
+    assert(fs.stat(path).mode & octal("222") == 0)
+    fs.chmod(path, octal("644"))
+    assert(fs.stat(path).mode & octal("200") ~= 0)
+    fs.remove(dir, true)
+end
+
+local function windows_derives_the_mode_from_the_attribute_test()
+    if platform ~= "windows" then
+        skip("the read-only attribute of Windows")
+    end
+
+    local path = new_file("r.txt")
+    assert(fs.stat(path).mode == octal("666"))
+    assert(fs.stat(dir).mode == octal("777"))
+    fs.chmod(path, octal("555"))
+    assert(fs.stat(path).mode == octal("444"))
+    fs.chmod(path, octal("200"))
+    assert(fs.stat(path).mode == octal("666"))
+    fs.remove(dir, true)
+end
+
+local function the_webassembly_build_reports_fixed_modes_test()
+    if platform ~= "wasi" then
+        skip("the WebAssembly file system")
+    end
+
+    local path = new_file("f.txt")
+    assert(fs.stat(path).mode == octal("666"))
+    assert(fs.stat(dir).mode == octal("777"))
+
+    raises(function()
+        fs.chmod(path, octal("755"))
+    end, "unavailable in the WebAssembly build")
+
+    fs.remove(dir, true)
+end
+
+local function chmod_needs_the_write_permission_test()
+    local path = new_file("p.txt")
+    local before = fs.stat(path).mode
+
+    local co = coroutine.create(function()
+        pledge("~fs:write")
+        fs.chmod(path, octal("700"))
+    end)
+
+    local ok, err = coroutine.resume(co)
+    assert(not ok and err:find('permission "fs:write" denied', 1, true), err)
+    assert(fs.stat(path).mode == before)
+    fs.remove(dir, true)
+end
+
+local function chmod_reports_bad_paths_and_modes_test()
+    fs.createdirectory(dir, true)
+    local path = new_file("e.txt")
+
+    if platform ~= "wasi" then
+        raises(function()
+            fs.chmod(`$dir-missing`, octal("644"))
+        end, "cannot change mode of '.*%-missing': path does not exist")
+    end
+
+    raises(function()
+        fs.chmod(path, -1)
+    end, "bad argument #2 to 'chmod' %(mode out of range%)")
+
+    raises(function()
+        fs.chmod(path, octal("7777") + 1)
+    end, "mode out of range")
+
+    raises(function()
+        fs.chmod(path, 1.5)
+    end, "bad argument #2 to 'chmod'")
+
+    raises(function()
+        fs.chmod(path, "rwx")
+    end, "bad argument #2 to 'chmod'")
+
+    raises(function()
+        fs.chmod(path)
+    end, "bad argument #2 to 'chmod'")
+
+    fs.remove(dir, true)
 end

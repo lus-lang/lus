@@ -86,8 +86,9 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
   - [`os.signal`](/manual/processes#signals): Returns a coroutine that hands over the named signals as they arrive.
   - [`os.setenv`](/manual/api#os.setenv): Sets or removes an environment variable.
   - [`os.pid`](/manual/api#os.pid): Returns the id of the running process.
-- Added `fs.stat`, `fs.walk`, `fs.watch`, `fs.sync`, and `file:sync`.
-  - [`fs.stat`](/manual/filesystem#inspecting-a-path): Returns a table that describes a file, a directory, or a link.
+- Added `fs.stat`, `fs.chmod`, `fs.walk`, `fs.watch`, `fs.sync`, and `file:sync`.
+  - [`fs.stat`](/manual/filesystem#inspecting-a-path): Returns a table that describes a file, a directory, or a link, with its size, time, kind, and permission bits.
+  - [`fs.chmod`](/manual/filesystem#permission-bits): Sets the permission bits of a file or a directory.
   - [`fs.walk`](/manual/filesystem#walking-a-directory-tree): Returns an iterator that visits every entry of a directory tree.
   - [`fs.watch`](/manual/filesystem#watching-for-changes): Returns a coroutine that hands over each change to a file or a directory.
   - [`fs.sync`](/manual/filesystem#durable-writes): Writes the entries of a directory to the storage device.

@@ -37,6 +37,7 @@ pub const funcs = [_]aux.Reg{
     .{ .name = "createdirectory", .func = createDirectory },
     .{ .name = "walk", .func = walk.walk },
     .{ .name = "stat", .func = stat },
+    .{ .name = "chmod", .func = chmod },
 };
 
 pub const path_funcs = [_]aux.Reg{
@@ -382,7 +383,105 @@ fn fsType(l: *Thread) Error!u32 {
     return 2;
 }
 
-/// `fs.stat(path [, options])` returns `{size, modified, kind}`.
+/// Whether the system keeps Unix permission bits. Windows keeps a read-only
+/// attribute, and the file system of WASI keeps neither.
+const posix_modes = !windows and builtin.os.tag != .wasi and builtin.os.tag != .freestanding;
+
+/// The mode that a system without permission bits reports: 0o666 for a
+/// file that can be written, 0o444 for a read-only one, and 0o111 more for
+/// a directory, which the bits of the other systems mark as searchable.
+fn derivedMode(read_only: bool, directory: bool) i64 {
+    const base: i64 = if (read_only) 0o444 else 0o666;
+    return if (directory) base | 0o111 else base;
+}
+
+/// The attributes of files on Windows. A path converts from WTF-8 to
+/// UTF-16, and a handle opened with backup semantics opens a directory as
+/// well as a file and resolves links on the way.
+const win = struct {
+    const w = std.os.windows;
+    const invalid_attributes: u32 = 0xFFFF_FFFF;
+    const attribute_readonly: u32 = 0x1;
+    const attribute_directory: u32 = 0x10;
+    const attribute_normal: u32 = 0x80;
+    const read_attributes: u32 = 0x80;
+    const write_attributes: u32 = 0x100;
+    const share_all: u32 = 0x7;
+    const open_existing: u32 = 3;
+    const backup_semantics: u32 = 0x0200_0000;
+    const file_basic_info: c_int = 0;
+
+    /// FILE_BASIC_INFO. Times of zero leave the times of the file as they are.
+    const BasicInfo = extern struct {
+        creation: i64 = 0,
+        access: i64 = 0,
+        write: i64 = 0,
+        change: i64 = 0,
+        attributes: u32,
+    };
+
+    extern "kernel32" fn GetFileAttributesW(name: [*:0]const u16) callconv(.winapi) u32;
+    extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: u32, share: u32, security: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque) callconv(.winapi) isize;
+    extern "kernel32" fn GetFileInformationByHandleEx(handle: isize, class: c_int, info: *anyopaque, size: u32) callconv(.winapi) w.BOOL;
+    extern "kernel32" fn SetFileInformationByHandle(handle: isize, class: c_int, info: *const anyopaque, size: u32) callconv(.winapi) w.BOOL;
+    extern "kernel32" fn CloseHandle(handle: isize) callconv(.winapi) w.BOOL;
+    extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+
+    fn lastError() anyerror {
+        return switch (GetLastError()) {
+            2, 3 => error.FileNotFound,
+            5, 32 => error.AccessDenied,
+            19 => error.ReadOnlyFileSystem,
+            else => error.Unexpected,
+        };
+    }
+
+    /// Opens `path`, following links, with access to its attributes.
+    fn openHandle(name: [*:0]const u16, write: bool) anyerror!isize {
+        const access = read_attributes | if (write) write_attributes else 0;
+        const h = CreateFileW(name, access, share_all, null, open_existing, backup_semantics, null);
+        if (h == -1) return lastError();
+        return h;
+    }
+
+    fn basicInfo(h: isize) anyerror!BasicInfo {
+        var info: BasicInfo = .{ .attributes = 0 };
+        if (GetFileInformationByHandleEx(h, file_basic_info, &info, @sizeOf(BasicInfo)) == .FALSE) return lastError();
+        return info;
+    }
+
+    /// The attributes of `path`, of its target when `follow_links` is true
+    /// and of a link itself otherwise.
+    fn attributes(gpa: std.mem.Allocator, path: []const u8, follow_links: bool) anyerror!u32 {
+        const name = try std.unicode.wtf8ToWtf16LeAllocZ(gpa, path);
+        defer gpa.free(name);
+        if (!follow_links) {
+            const a = GetFileAttributesW(name.ptr);
+            if (a == invalid_attributes) return lastError();
+            return a;
+        }
+        const h = try openHandle(name.ptr, false);
+        defer _ = CloseHandle(h);
+        return (try basicInfo(h)).attributes;
+    }
+
+    /// Sets or clears the read-only attribute of the target of `path`.
+    fn setReadOnly(gpa: std.mem.Allocator, path: []const u8, read_only: bool) anyerror!void {
+        const name = try std.unicode.wtf8ToWtf16LeAllocZ(gpa, path);
+        defer gpa.free(name);
+        const h = try openHandle(name.ptr, true);
+        defer _ = CloseHandle(h);
+        const old = try basicInfo(h);
+        var attrs = if (read_only) old.attributes | attribute_readonly else old.attributes & ~attribute_readonly;
+        // An attribute word of zero means "leave the attributes as they are".
+        if (attrs == 0) attrs = attribute_normal;
+        if (attrs == old.attributes) return;
+        const info: BasicInfo = .{ .attributes = attrs };
+        if (SetFileInformationByHandle(h, file_basic_info, &info, @sizeOf(BasicInfo)) == .FALSE) return lastError();
+    }
+};
+
+/// `fs.stat(path [, options])` returns `{size, modified, kind, mode}`.
 fn stat(l: *Thread) Error!u32 {
     const path = try aux.checkBytes(l, 1);
     var follow_links = true;
@@ -402,8 +501,19 @@ fn stat(l: *Thread) Error!u32 {
         error.FileNotFound => return l.raiseFmt("path '{s}' does not exist", .{path}),
         else => return l.raiseFmt("cannot stat '{s}': {s}", .{ path, errMsg(e) }),
     };
-    const t = try l.newTable(0, 3);
+    const mode: i64 = if (posix_modes)
+        @intCast(st.permissions.toMode() & 0o7777)
+    else if (windows) attrs: {
+        const attrs = win.attributes(l.g.gpa, named, follow_links) catch |e| switch (e) {
+            error.OutOfMemory => return l.raiseMem(),
+            error.FileNotFound => return l.raiseFmt("path '{s}' does not exist", .{path}),
+            else => return l.raiseFmt("cannot stat '{s}': {s}", .{ path, errMsg(e) }),
+        };
+        break :attrs derivedMode(attrs & win.attribute_readonly != 0, attrs & win.attribute_directory != 0);
+    } else derivedMode(false, st.kind == .directory);
+    const t = try l.newTable(0, 4);
     try l.push(Value.obj(.table, t));
+    try aux.setField(l, t, "mode", Value.int(mode));
     try aux.setField(l, t, "size", Value.int(@intCast(@min(st.size, std.math.maxInt(i64)))));
     const kind: []const u8 = switch (st.kind) {
         .directory => "directory",
@@ -417,6 +527,28 @@ fn stat(l: *Thread) Error!u32 {
     try aux.setField(l, t, "modified", l.stack[l.top - 1]);
     l.top -= 1;
     return 1;
+}
+
+/// `fs.chmod(path, mode)` sets the permission bits of the target of `path`.
+/// Windows keeps only the write bit of the owner, as the read-only
+/// attribute, and the WebAssembly build keeps no bits at all.
+fn chmod(l: *Thread) Error!u32 {
+    const path = try aux.checkBytes(l, 1);
+    const mode = try aux.checkInt(l, 2);
+    if (mode < 0 or mode > 0o7777) return aux.argError(l, 2, "mode out of range", .{});
+    try pledge.require(l, "fs:write", path);
+    const result: anyerror!void = if (windows)
+        win.setReadOnly(l.g.gpa, path, mode & 0o200 == 0)
+    else if (posix_modes)
+        Dir.cwd().setFilePermissions(l.g.io, path, .fromMode(@intCast(mode)), .{})
+    else
+        return l.raiseFmt("fs.chmod is unavailable in the WebAssembly build", .{});
+    result catch |e| switch (e) {
+        error.OutOfMemory => return l.raiseMem(),
+        error.FileNotFound => return l.raiseFmt("cannot change mode of '{s}': path does not exist", .{path}),
+        else => return l.raiseFmt("cannot change mode of '{s}': {s}", .{ path, errMsg(e) }),
+    };
+    return 0;
 }
 
 fn follow(l: *Thread) Error!u32 {

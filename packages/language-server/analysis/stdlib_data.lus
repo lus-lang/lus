@@ -3679,6 +3679,7 @@ print(math.type(n), n)  --> decimal  19.90
   },
   ["fs"] = {
     children = {
+      "fs.chmod",
       "fs.copy",
       "fs.createdirectory",
       "fs.createlink",
@@ -3699,6 +3700,62 @@ print(math.type(n), n)  --> decimal  19.90
     parent = nil,
     short_name = "fs",
     synthetic = true,
+  },
+  ["fs.chmod"] = {
+    children = {},
+    description = [[
+Sets the permission bits of the file or directory at `path` to `mode` and returns no values.
+
+`mode` is an integer between 0 and 4095 (octal 7777) in the layout of the `mode` field of [`fs.stat`](/manual/api#fs.stat): the read, write, and execute bits of the owner, the group, and others, with the setuid, setgid, and sticky bits above them. `tonumber("755", 8)` gives the mode of the octal notation that `chmod` takes on the command line. A symbolic link is followed, so the call changes the mode of its target, as `chmod` does.
+
+Windows keeps a read-only attribute in place of permission bits. There the call sets the attribute when `mode` leaves out the write bit of the owner (octal 200) and clears it otherwise. The other bits have no effect there. In the WebAssembly build, whose file system keeps no permissions, the call raises `"fs.chmod is unavailable in the WebAssembly build"` after the permission check.
+
+Every failure raises an error. A `path` that does not exist raises `"cannot change mode of 'PATH': path does not exist"`. Any other failure raises `"cannot change mode of 'PATH': REASON"`, where the reason comes from the operating system, such as `Operation not permitted` for a file that another user owns. The system may also leave out bits that the caller may not set: Linux clears the setgid bit of a file whose group the caller does not belong to. macOS refuses the sticky bit on a file that is not a directory. A `mode` that is not an integer raises a bad argument error. A `mode` outside the range raises `bad argument #2 to 'chmod' (mode out of range)`. The call requires `fs:write` for `path`, checked against the target of a link.
+
+The following example makes a file read-only, then gives its owner write access again.
+
+```lus
+pledge("env", "fs")
+local path = fs.path.join(os.getenv("TMPDIR") or "/tmp", "lus-chmod-example.txt")
+io.open(path, "w"):close()
+local owner_write = tonumber("200", 8)
+fs.chmod(path, tonumber("444", 8))
+print(fs.stat(path).mode & owner_write ~= 0)  --> false
+fs.chmod(path, tonumber("644", 8))
+print(fs.stat(path).mode & owner_write ~= 0)  --> true
+fs.remove(path)
+```
+
+A program that unpacks an archive restores the mode of each file it writes, which keeps the execute bit of a program.
+
+```lus nocheck
+fs.chmod(fs.path.join(root, entry.name), entry.mode)
+```
+
+**Requires pledge:** `fs:write`]],
+    kind = "function",
+    module = "fs",
+    name = "fs.chmod",
+    origin = "lus",
+    params = {
+      {
+        name = "path",
+        type = "string",
+      },
+      {
+        name = "mode",
+        type = "integer",
+      },
+    },
+    parent = "fs",
+    pledges = {
+      "fs:write",
+    },
+    returns = {},
+    short_name = "chmod",
+    since = "2.0.0",
+    source = "stdlib/fs/chmod.md",
+    stability = "unstable",
   },
   ["fs.copy"] = {
     children = {},
@@ -4310,13 +4367,15 @@ print((catch fs.type(dir)))  --> false
     description = [[
 Returns a table that describes the file, directory, or link at `path`.
 
-The table has three fields. `size` is the size in bytes as an integer. `modified` is the time of the last change to the contents, as a wall-clock `instant` of the `time` library. `kind` is `"file"`, `"directory"`, `"link"`, or `"other"` for a device, a socket, or a named pipe.
+The table has four fields. `size` is the size in bytes as an integer. `modified` is the time of the last change to the contents, as a wall-clock `instant` of the `time` library. `kind` is `"file"`, `"directory"`, `"link"`, or `"other"` for a device, a socket, or a named pipe. `mode` is the permission bits as an integer between 0 and 4095 (octal 7777): the read, write, and execute bits of the owner, the group, and others, with the setuid, setgid, and sticky bits above them. [`fs.chmod`](/manual/api#fs.chmod) sets them.
+
+Windows keeps a read-only attribute in place of permission bits, so there `mode` is octal 444 for a read-only entry and octal 666 for any other, with octal 111 added for a directory. The WebAssembly build reports the same values, which mark every entry of its file system as writable.
 
 `options` is a table with one optional field, `follow`. With `follow` true, the default, a symbolic link is followed and the table describes its target, as the first result of [`fs.type`](/manual/api#fs.type) does, so `kind` is never `"link"`. With `follow` false the table describes the link itself, and `kind` is `"link"`.
 
 Every failure raises an error. A `path` that does not exist, or a link whose target does not exist when `follow` is true, raises `"path 'PATH' does not exist"`, and any other failure raises `"cannot stat 'PATH': REASON"`. A `follow` that is not a boolean raises a bad argument error. The call requires `fs:read` for `path`.
 
-The following example writes a file and reads its size and the age of its contents.
+The following example writes a file and reads its size, the age of its contents, and whether its owner may write it.
 
 ```lus
 pledge("env", "fs")
@@ -4327,8 +4386,11 @@ f:close()
 local info = fs.stat(path)
 print(info.kind, info.size)  --> file  5
 print((time.now() - info.modified):seconds() < 60)  --> true
+print(info.mode & tonumber("200", 8) ~= 0)  --> true
 fs.remove(path)
 ```
+
+`string.format` with `%o` writes a mode in the octal notation of `ls -l` and `chmod`, such as `644`.
 
 [`fs.type`](/manual/api#fs.type) tells files and directories apart without the other fields.
 
@@ -4470,7 +4532,7 @@ A link to a directory reports `"directory"` and `true`. [`fs.follow`](/manual/ap
     description = [[
 Returns an iterator that visits every entry below the directory `dir`, for use in a generic `for`.
 
-Each step gives three values: the path of the entry joined to `dir`, then `"directory"` or `"file"`, then whether the entry is a symbolic link. These are the path that `fs.path.join` would build and the two results of `fs.type`, so the path opens directly. The walk is depth first. Within each directory the names are sorted by their bytes, and a directory comes before the entries inside it, so a walk of the same tree gives the same sequence on every system. A directory is read when the walk reaches it.
+Each step gives three values: the path of the entry joined to `dir`, then `"directory"` or `"file"`, then whether the entry is a symbolic link. These are the path that `fs.path.join` would build and the two results of `fs.type`, so the path opens directly. [`fs.stat`](/manual/api#fs.stat) of the path gives its size, time, and permission bits. The walk is depth first. Within each directory the names are sorted by their bytes, and a directory comes before the entries inside it, so a walk of the same tree gives the same sequence on every system. A directory is read when the walk reaches it.
 
 `options` is a table with these optional fields.
 
