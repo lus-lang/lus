@@ -29,7 +29,7 @@ The JavaScript packages form one pnpm workspace with a single lockfile at the ro
 mise run install       # pnpm install --frozen-lockfile
 mise run gen           # regenerate LSP stdlib data and TextMate grammars from spec/
 mise run gen:check     # fail if generated files are stale
-mise run lint          # repository prose and naming checks, and zig fmt
+mise run lint          # the repository dash check, zig fmt, and the strict Lus style
 mise run site          # build the website
 mise run vscode        # build the VSCode extension
 ```
