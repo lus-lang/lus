@@ -201,6 +201,8 @@ The body of a C API entry documents the behavior exactly as the runtime implemen
 | `signature` | capi | C declaration | Full C prototype, typedef, or `#define` lines |
 | `deprecated_by` | if deprecated | replacement name | |
 | `removed_in` | if removed | version | When it was removed |
+| `replaced_by` | if removed | replacement name | The entry `lus check` names in its `unknown-field` warning |
+| `drop_in` | optional | boolean | Set on a removed entry whose replacement takes the same arguments and returns the same results, so `lus check --fix` renames a use |
 
 ## Consumers
 

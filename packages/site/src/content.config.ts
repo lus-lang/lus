@@ -49,6 +49,8 @@ const specSchema = z.object({
   receiver: z.string().optional(),
   deprecated_by: z.string().optional(),
   removed_in: z.string().optional(),
+  replaced_by: z.string().optional(),
+  drop_in: z.boolean().optional(),
   fastcall: z.boolean().optional(),
   /* pledges the call requires at runtime, e.g. ["fs:read", "load"];
      value-scoped checks keep their base name here, details in prose */

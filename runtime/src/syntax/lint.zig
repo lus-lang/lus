@@ -14,6 +14,7 @@ const ast = @import("ast.zig");
 const resolve = @import("resolve.zig");
 const doccomment = @import("doccomment.zig");
 const strict = @import("strict.zig");
+const stdlib_fields = @import("stdlib_fields.zig");
 const Allocator = std.mem.Allocator;
 const Span = ast.Span;
 
@@ -63,6 +64,10 @@ pub const Options = struct {
     /// Also report the layout rules of `syntax/strict.zig`, and report the
     /// hints of `strict.promoted` as warnings.
     strict: bool = false,
+    /// The tables of the standard library and their fields, which the
+    /// unknown-field check reads. `tools/build-lsp.js` generates the
+    /// default from `spec/stdlib`.
+    tables: []const stdlib_fields.Table = &stdlib_fields.tables,
 };
 
 /// Every code `lint` can report, with its severity and a summary. The
@@ -81,6 +86,7 @@ pub const codes = [_]struct { code: []const u8, severity: Severity, summary: []c
     .{ .code = "self-assign", .severity = .warning, .summary = "A variable or field is assigned to itself." },
     .{ .code = "deprecated-pcall", .severity = .warning, .summary = "'pcall' or 'xpcall' is used where Lus has 'catch'." },
     .{ .code = "deprecated", .severity = .warning, .summary = "A deprecated library function or constant is used." },
+    .{ .code = "unknown-field", .severity = .warning, .summary = "A field of a standard library table is read that the table does not have." },
     .{ .code = "pledge-after-seal", .severity = .warning, .summary = "A pledge follows pledge(\"seal\") and has no effect." },
     .{ .code = "use-from", .severity = .hint, .summary = "Fields of one table are copied into same-named locals one by one." },
     .{ .code = "catch-operand", .severity = .hint, .summary = "A comparison, 'and', or 'or' after 'catch' is part of its operand." },
@@ -188,9 +194,21 @@ const Linter = struct {
     deprecated_uses: std.AutoHashMapUnmanaged(u32, DeprecatedUse) = .empty,
     /// Calls of `dofile`, by the offset of the callee.
     dofiles: std.AutoHashMapUnmanaged(u32, *ast.Expr) = .empty,
+    /// Reads of a constant field, `a.b` or `a["b"]`, whose object is a
+    /// name or another such read.
+    field_reads: std.ArrayList(*ast.Expr) = .empty,
+    /// The qualified names of library tables the program adds fields to.
+    extended: std.StringHashMapUnmanaged(void) = .empty,
+    /// Expressions read as a feature test: an operand of `and`, `or`,
+    /// `not`, `==`, or `~=`, or the whole condition of an if or a while.
+    feature_tests: std.AutoHashMapUnmanaged(*ast.Expr, void) = .empty,
+    /// Reads of removed library entries that have a drop-in replacement,
+    /// by the offset of the read.
+    removed_uses: std.AutoHashMapUnmanaged(u32, RemovedUse) = .empty,
 
     const Nested = struct { block: *ast.Block, in_loop: LoopCtx };
     const DeprecatedUse = struct { dep: *const Deprecation, use: *ast.Expr, call: ?*ast.Expr = null };
+    const RemovedUse = struct { use: *ast.Expr, to: []const u8 };
 
     fn report(l: *Linter, span: Span, severity: Severity, code: []const u8, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
         try l.reportFix(span, severity, code, &.{}, fmt, args);
@@ -687,8 +705,18 @@ const Linter = struct {
             .binop => |b| {
                 l.operands.put(l.arena, b.lhs, {}) catch return error.OutOfMemory;
                 l.operands.put(l.arena, b.rhs, {}) catch return error.OutOfMemory;
+                switch (b.op) {
+                    .@"and", .@"or", .eq, .ne => {
+                        try l.feature_tests.put(l.arena, b.lhs, {});
+                        try l.feature_tests.put(l.arena, b.rhs, {});
+                    },
+                    else => {},
+                }
             },
-            .unop => |u| l.operands.put(l.arena, u.operand, {}) catch return error.OutOfMemory,
+            .unop => |u| {
+                l.operands.put(l.arena, u.operand, {}) catch return error.OutOfMemory;
+                if (u.op == .not) try l.feature_tests.put(l.arena, u.operand, {});
+            },
             else => {},
         }
         switch (e.kind) {
@@ -816,6 +844,78 @@ const Linter = struct {
         };
         if (l.tight.contains(call)) return std.fmt.allocPrint(l.arena, "(#{s})", .{operand});
         return std.fmt.allocPrint(l.arena, "#{s}", .{operand});
+    }
+
+    /// The qualified name that `e` spells when it is a free name or a chain
+    /// of constant fields under one, as `vector.archive.zip`, or null.
+    fn tablePath(l: *Linter, e: *const ast.Expr) Allocator.Error!?[]const u8 {
+        return switch (e.kind) {
+            .name => |n| if (l.isFree(e, n.text)) n.text else null,
+            .index => |ix| {
+                if (ix.key.kind != .string) return null;
+                const obj = (try l.tablePath(ix.obj)) orelse return null;
+                return try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ obj, ix.key.kind.string });
+            },
+            .paren => |inner| l.tablePath(inner),
+            else => null,
+        };
+    }
+
+    fn findTable(l: *Linter, name: []const u8) ?*const stdlib_fields.Table {
+        for (l.opts.tables) |*t| if (std.mem.eql(u8, t.name, name)) return t;
+        return null;
+    }
+
+    /// Whether the program leaves the library table `path` as the runtime
+    /// defines it: it never assigns the global at its root nor declares a
+    /// local of that name, and it adds no field to the table or to a table
+    /// above it.
+    fn untouched(l: *Linter, path: []const u8) bool {
+        const root = path[0 .. std.mem.indexOfScalar(u8, path, '.') orelse path.len];
+        if (l.assigned.contains(root)) return false;
+        for (l.res.bindings) |b| switch (b.kind) {
+            .global, .global_star => {},
+            else => if (std.mem.eql(u8, b.name, root)) return false,
+        };
+        var end = path.len;
+        while (true) {
+            if (l.extended.contains(path[0..end])) return false;
+            end = std.mem.lastIndexOfScalar(u8, path[0..end], '.') orelse return true;
+        }
+    }
+
+    /// Reports each read of a field that a library table lacks, naming the
+    /// replacement of a removed entry or the closest field of the table.
+    fn unknownFields(l: *Linter) Allocator.Error!void {
+        for (l.field_reads.items) |e| {
+            if (l.targets.contains(e) or l.feature_tests.contains(e)) continue;
+            const ix = e.kind.index;
+            const path = (try l.tablePath(ix.obj)) orelse continue;
+            const t = l.findTable(path) orelse continue;
+            const name = ix.key.kind.string;
+            if (hasName(t.fields, name) or !l.untouched(path)) continue;
+            if (removedEntry(t, name)) |r| {
+                if (r.replaced_by) |to| {
+                    try l.report(e.span, .warning, "unknown-field", "`{s}.{s}` was removed from Lus. Use `{s}`.", .{ path, name, to });
+                    if (r.drop_in) try l.removed_uses.put(l.arena, e.span.start, .{ .use = e, .to = to });
+                } else {
+                    try l.report(e.span, .warning, "unknown-field", "`{s}.{s}` was removed from Lus.", .{ path, name });
+                }
+            } else if (closest(t.fields, name)) |near| {
+                try l.report(e.span, .warning, "unknown-field", "`{s}` has no field `{s}`. Did you mean `{s}.{s}`?", .{ path, name, path, near });
+            } else {
+                try l.report(e.span, .warning, "unknown-field", "`{s}` has no field `{s}`.", .{ path, name });
+            }
+        }
+    }
+
+    /// The rename of a removed entry to a replacement that takes the same
+    /// arguments and returns the same results.
+    fn removedFix(l: *Linter, d: *Diagnostic) Allocator.Error!void {
+        const u = l.removed_uses.get(d.span.start) orelse return;
+        const root = u.to[0 .. std.mem.indexOfScalar(u8, u.to, '.') orelse u.to.len];
+        if (!l.globalUsable(root)) return;
+        d.fix = try l.edit(u.use.span, u.to);
     }
 
     /// The rewrite of a deprecated use where the replacement does the same
@@ -1014,12 +1114,32 @@ const Linter = struct {
     }
 
     fn collectTargets(l: *Linter, st: *ast.Stat) anyerror!void {
-        if (st.kind == .assign) for (st.kind.assign.targets) |t| try l.targets.put(l.arena, t, {});
+        switch (st.kind) {
+            .assign => |a| for (a.targets) |t| {
+                try l.targets.put(l.arena, t, {});
+                if (t.kind == .index) if (try l.tablePath(t.kind.index.obj)) |p| try l.extended.put(l.arena, p, {});
+            },
+            .function => |f| {
+                const n = if (f.method == null) f.path.len - 1 else f.path.len;
+                if (n > 0) {
+                    var parts: std.ArrayList([]const u8) = .empty;
+                    for (f.path[0..n]) |part| try parts.append(l.arena, part.text);
+                    try l.extended.put(l.arena, try std.mem.join(l.arena, ".", parts.items), {});
+                }
+            },
+            .if_ => |i| for (i.clauses) |cl| if (cl.cond == .expr) try l.feature_tests.put(l.arena, cl.cond.expr, {}),
+            .while_ => |w| if (w.cond == .expr) try l.feature_tests.put(l.arena, w.cond.expr, {}),
+            else => {},
+        }
     }
 
     fn collectCall(l: *Linter, slot: **ast.Expr) anyerror!void {
         const e = slot.*;
         try l.collectDeprecated(e);
+        if (e.kind == .index and e.kind.index.key.kind == .string) try l.field_reads.append(l.arena, e);
+        if (e.kind == .call and l.isFree(e.kind.call.callee, "rawset") and e.kind.call.args.len > 0) {
+            if (try l.tablePath(e.kind.call.args[0])) |p| try l.extended.put(l.arena, p, {});
+        }
         if (e.kind == .call and l.isFree(e.kind.call.callee, "pledge")) try l.calls.append(l.arena, e);
         if (e.kind == .index and e.kind.index.key.kind == .string and l.isFree(e.kind.index.obj, "flags")) try l.flag_reads.append(l.arena, e);
     }
@@ -1781,6 +1901,52 @@ fn validLine(v: []const u8) bool {
 
 /// Structural equality of side-effect-free expressions: names, constant
 /// literals, and field accesses built from them.
+fn removedEntry(t: *const stdlib_fields.Table, name: []const u8) ?*const stdlib_fields.Removed {
+    for (t.removed) |*r| if (std.mem.eql(u8, r.name, name)) return r;
+    return null;
+}
+
+fn hasName(list: []const []const u8, name: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, name)) return true;
+    return false;
+}
+
+/// The name in `list` closest to `name` by edit distance, when it is close
+/// enough to be a misspelling: at most two edits, and at most a third of
+/// the longer name.
+fn closest(list: []const []const u8, name: []const u8) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    var best_d: usize = std.math.maxInt(usize);
+    for (list) |x| {
+        const d = editDistance(x, name);
+        if (d < best_d) {
+            best_d = d;
+            best = x;
+        }
+    }
+    const longer = if (best) |b| @max(b.len, name.len) else return null;
+    if (best_d > 2 or best_d * 3 > longer) return null;
+    return best;
+}
+
+/// The Levenshtein distance between `a` and `b`. Names longer than 64
+/// bytes are never close.
+fn editDistance(a: []const u8, b: []const u8) usize {
+    if (a.len > 64 or b.len > 64) return std.math.maxInt(usize);
+    var prev: [65]usize = undefined;
+    var cur: [65]usize = undefined;
+    for (0..b.len + 1) |j| prev[j] = j;
+    for (a, 1..) |ca, i| {
+        cur[0] = i;
+        for (b, 1..) |cb, j| {
+            const cost: usize = if (ca == cb) 0 else 1;
+            cur[j] = @min(@min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    return prev[b.len];
+}
+
 pub fn exprEqual(a: *const ast.Expr, b: *const ast.Expr) bool {
     const x = unparen(a);
     const y = unparen(b);
@@ -1858,6 +2024,7 @@ pub fn lint(arena: Allocator, chunk: ast.Chunk, opts: Options) Allocator.Error![
     vc.block(chunk.block) catch return error.OutOfMemory;
     try l.pledges();
     try l.packageHeader();
+    try l.unknownFields();
 
     try l.block(chunk.block, .none);
     var i: usize = 0;
@@ -1870,6 +2037,7 @@ pub fn lint(arena: Allocator, chunk: ast.Chunk, opts: Options) Allocator.Error![
 
     for (l.out.items) |*d| {
         if (std.mem.eql(u8, d.code, "deprecated-pcall")) try l.pcallFix(d);
+        if (std.mem.eql(u8, d.code, "unknown-field")) try l.removedFix(d);
         if (std.mem.eql(u8, d.code, "deprecated")) {
             try l.deprecatedFix(d);
             try l.dofileFix(d);
@@ -1993,4 +2161,90 @@ test "deprecated names with an exact rewrite" {
     try expectDeprecatedFix("global utf8 return utf8.char(65)", "global utf8 return utf8.char(65)");
     try expectDeprecatedFix("global utf8, string return utf8.char(65)", "global utf8, string return string.char(65)");
     try expectDeprecatedFix("local time = 1 return os.time(), time", "local time = 1 return os.time(), time");
+}
+
+/// The messages of the unknown-field diagnostics of `src`, one per line,
+/// and the text after their fixes.
+fn unknownFieldReport(src: []const u8, tables: []const stdlib_fields.Table) !struct { messages: []u8, fixed: []u8 } {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: ?[]const u8 = null;
+    const chunk = try @import("parser.zig").parse(testing.allocator, arena, src, .{ .chunkname = "=t" }, &diag);
+    const list = try lint(arena, chunk, .{ .tables = tables });
+    var kept: std.ArrayList(Diagnostic) = .empty;
+    var buf: std.ArrayList(u8) = .empty;
+    for (list) |d| if (std.mem.eql(u8, d.code, "unknown-field")) {
+        try kept.append(arena, d);
+        if (buf.items.len > 0) try buf.append(arena, '\n');
+        try buf.appendSlice(arena, d.message);
+    };
+    const r = try @import("fix.zig").apply(arena, src, kept.items);
+    return .{
+        .messages = try testing.allocator.dupe(u8, buf.items),
+        .fixed = try testing.allocator.dupe(u8, if (r) |x| x.text else src),
+    };
+}
+
+fn expectUnknownFields(src: []const u8, want: []const u8) !void {
+    const r = try unknownFieldReport(src, &stdlib_fields.tables);
+    defer testing.allocator.free(r.messages);
+    defer testing.allocator.free(r.fixed);
+    try testing.expectEqualStrings(want, r.messages);
+}
+
+test "unknown fields of library tables" {
+    try expectUnknownFields("os.remove(\"f\")", "`os.remove` was removed from Lus. Use `fs.remove`.");
+    try expectUnknownFields("return os.rename", "`os.rename` was removed from Lus. Use `fs.move`.");
+    try expectUnknownFields("return string.nosuch", "`string` has no field `nosuch`.");
+    try expectUnknownFields("fs.remov(\"g\")", "`fs` has no field `remov`. Did you mean `fs.remove`?");
+    try expectUnknownFields("return string[\"uper\"](s)", "`string` has no field `uper`. Did you mean `string.upper`?");
+    try expectUnknownFields("return vector.archive.zip.lst, network.tcp.connect", "`vector.archive.zip` has no field `lst`. Did you mean `vector.archive.zip.list`?");
+    // Known fields, other tables, and methods are not reported.
+    try expectUnknownFields("return string.upper, fs.path.join, math.pi, t.nosuch, s:nosuch()", "");
+    // A feature test reads a field that may be absent.
+    try expectUnknownFields("local f = os.remove or fs.remove if string.nosuch then end return not math.x, f", "");
+    // A program that extends a table, writes a field, or rebinds the
+    // global opts the table out.
+    try expectUnknownFields("function string.shout(s) return s end return string.shout, string.nosuch", "");
+    try expectUnknownFields("function string:shout() end return string.shout", "");
+    try expectUnknownFields("os.remove = fs.remove os.remove(\"f\")", "");
+    try expectUnknownFields("rawset(table, \"extra\", 1) return table.extra", "");
+    // Extending a nested table opts out that table and those below it.
+    try expectUnknownFields("vector.archive.zip.extra = 1 return vector.archive.zip.extra, vector.archive.extra2", "`vector.archive` has no field `extra2`.");
+    try expectUnknownFields("vector.archive = {} return vector.archive.zip.extra", "");
+    try expectUnknownFields("os = {} return os.remove", "");
+    try expectUnknownFields("local function f() local os = {} return os end return os.remove, f", "");
+    try expectUnknownFields("return function(string) return string.nosuch end", "");
+}
+
+test "unknown fields with a drop-in replacement" {
+    const tables = [_]stdlib_fields.Table{
+        .{ .name = "os", .fields = &.{"clock"}, .removed = &.{
+            .{ .name = "remove", .replaced_by = "fs.remove", .drop_in = true },
+            .{ .name = "rename", .replaced_by = "fs.move" },
+        } },
+    };
+    const cases = [_]struct { src: []const u8, fixed: []const u8 }{
+        .{ .src = "os.remove(\"f\") os.rename(\"a\", \"b\")", .fixed = "fs.remove(\"f\") os.rename(\"a\", \"b\")" },
+        // A named global declaration without `fs`, or a local `fs`, keeps
+        // the old form.
+        .{ .src = "global os os.remove(\"f\")", .fixed = "global os os.remove(\"f\")" },
+        .{ .src = "global os, fs os.remove(\"f\")", .fixed = "global os, fs fs.remove(\"f\")" },
+        .{ .src = "local fs = 1 os.remove(\"f\") return fs", .fixed = "local fs = 1 os.remove(\"f\") return fs" },
+    };
+    for (cases) |c| {
+        const r = try unknownFieldReport(c.src, &tables);
+        defer testing.allocator.free(r.messages);
+        defer testing.allocator.free(r.fixed);
+        try testing.expectEqualStrings(c.fixed, r.fixed);
+    }
+}
+
+test "edit distance" {
+    try testing.expectEqual(@as(usize, 1), editDistance("remov", "remove"));
+    try testing.expectEqual(@as(usize, 3), editDistance("kitten", "sitting"));
+    try testing.expectEqual(@as(usize, 0), editDistance("", ""));
+    try testing.expectEqualStrings("upper", closest(&.{ "lower", "upper" }, "uper").?);
+    try testing.expect(closest(&.{ "sub", "rep" }, "nosuch") == null);
 }

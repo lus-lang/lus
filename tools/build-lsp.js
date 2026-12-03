@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Builds the language server standard library graph from spec/stdlib.
+// Builds the language server standard library graph from spec/stdlib, and
+// the table of library fields that the unknown-field check of `lus check`
+// reads (runtime/src/syntax/stdlib_fields.zig).
 // Run: node tools/build-lsp.js [--check]
 
 const fs = require("fs");
@@ -13,6 +15,14 @@ const OUT_FILE = path.join(
   "language-server",
   "analysis",
   "stdlib_data.lus",
+);
+const ZIG_FILE = path.join(
+  __dirname,
+  "..",
+  "runtime",
+  "src",
+  "syntax",
+  "stdlib_fields.zig",
 );
 
 const TOP_LEVEL_FIELDS = new Set([
@@ -34,6 +44,8 @@ const TOP_LEVEL_FIELDS = new Set([
   "receiver",
   "deprecated_by",
   "removed_in",
+  "replaced_by",
+  "drop_in",
 ]);
 
 const KINDS = new Set(["function", "constant", "variable", "module", "type"]);
@@ -330,7 +342,7 @@ function validateEntry(entry, source = "<input>") {
       validateNamedValues(entry.returns, "returns", source);
     }
   }
-  for (const key of ["vararg", "fastcall"]) {
+  for (const key of ["vararg", "fastcall", "drop_in"]) {
     if (Object.hasOwn(entry, key) && typeof entry[key] !== "boolean") {
       throw new SpecError(`${source}: ${key} must be boolean`);
     }
@@ -346,7 +358,7 @@ function validateEntry(entry, source = "<input>") {
         || entry.flags.some((flag) => typeof flag !== "string"))) {
     throw new SpecError(`${source}: flags must be an array of strings`);
   }
-  for (const key of ["from", "receiver", "deprecated_by", "removed_in"]) {
+  for (const key of ["from", "receiver", "deprecated_by", "removed_in", "replaced_by"]) {
     if (Object.hasOwn(entry, key) && typeof entry[key] !== "string") {
       throw new SpecError(`${source}: ${key} must be a string`);
     }
@@ -354,6 +366,14 @@ function validateEntry(entry, source = "<input>") {
   if (Object.hasOwn(entry, "receiver")
       && !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(entry.receiver)) {
     throw new SpecError(`${source}: invalid receiver ${entry.receiver}`);
+  }
+  for (const key of ["replaced_by", "drop_in"]) {
+    if (Object.hasOwn(entry, key) && entry.stability !== "removed") {
+      throw new SpecError(`${source}: ${key} is valid only for removed entries`);
+    }
+  }
+  if (entry.drop_in && !Object.hasOwn(entry, "replaced_by")) {
+    throw new SpecError(`${source}: drop_in requires replaced_by`);
   }
   for (const key of ["type", "generic"]) {
     if (Object.hasOwn(entry, key) && typeof entry[key] !== "string") {
@@ -447,17 +467,22 @@ function syntheticReceiver(name, module) {
   };
 }
 
-function buildGraph(specDir = SPEC_DIR) {
-  const symbols = new Map();
-  for (const file of findMarkdown(specDir)) {
+function readEntries(specDir = SPEC_DIR) {
+  return findMarkdown(specDir).map((file) => {
     const relative = path.relative(path.dirname(specDir), file).split(path.sep).join("/");
     const parsed = parseFrontmatter(fs.readFileSync(file, "utf8"), relative);
-    const entry = validateEntry(parsed.frontmatter, relative);
+    return {entry: validateEntry(parsed.frontmatter, relative), body: parsed.body, relative};
+  });
+}
+
+function buildGraph(specDir = SPEC_DIR) {
+  const symbols = new Map();
+  for (const {entry, body, relative} of readEntries(specDir)) {
     if (entry.stability === "removed") continue;
     if (symbols.has(entry.name)) {
       throw new SpecError(`${relative}: duplicate symbol ${entry.name}`);
     }
-    symbols.set(entry.name, normalizeEntry(entry, parsed.body, relative));
+    symbols.set(entry.name, normalizeEntry(entry, body, relative));
   }
 
   for (const symbol of [...symbols.values()]) {
@@ -626,31 +651,113 @@ function renderGraph(symbols) {
   return output;
 }
 
+// The tables of the standard library, each with the names of its fields
+// and the entries Lus removed from it.
+function fieldTables(symbols, entries) {
+  const tables = new Map();
+  for (const symbol of symbols.values()) {
+    if (symbol.kind !== "module" || symbol.receiver_type) continue;
+    const fields = symbol.children
+      .map((child) => symbols.get(child))
+      .filter((child) => !child.receiver)
+      .map((child) => child.short_name);
+    tables.set(symbol.name, {name: symbol.name, fields, removed: []});
+  }
+  for (const {entry, relative} of entries) {
+    if (entry.stability !== "removed" || entry.module === "base") continue;
+    const parent = parentName(entry.name);
+    const table = tables.get(parent);
+    if (!table) throw new SpecError(`${relative}: no library table ${parent}`);
+    if (entry.replaced_by && !symbols.has(entry.replaced_by)) {
+      throw new SpecError(`${relative}: replaced_by names no entry ${entry.replaced_by}`);
+    }
+    table.removed.push({
+      name: shortName(entry.name),
+      replaced_by: entry.replaced_by,
+      drop_in: entry.drop_in === true,
+    });
+  }
+  for (const table of tables.values()) {
+    table.removed.sort((a, b) => compareText(a.name, b.name));
+  }
+  return [...tables.values()].sort((a, b) => compareText(a.name, b.name));
+}
+
+function renderFields(tables) {
+  let output = `//! AUTO-GENERATED by tools/build-lsp.js from spec/stdlib. DO NOT EDIT.\n`;
+  output += `//! The fields of each table of the standard library and the entries\n`;
+  output += `//! Lus removed from it, which the unknown-field check of \`lint.zig\` reads.\n\n`;
+  output += `pub const Removed = struct {\n`;
+  output += `    name: []const u8,\n`;
+  output += `    /// The qualified name of the entry that takes its place.\n`;
+  output += `    replaced_by: ?[]const u8 = null,\n`;
+  output += `    /// The replacement takes the same arguments and returns the same\n`;
+  output += `    /// results, so \`lus check --fix\` may rename a use.\n`;
+  output += `    drop_in: bool = false,\n`;
+  output += `};\n\n`;
+  output += `pub const Table = struct {\n`;
+  output += `    /// The qualified name of the table, such as \`vector.archive\`.\n`;
+  output += `    name: []const u8,\n`;
+  output += `    /// The names of its fields, sorted.\n`;
+  output += `    fields: []const []const u8,\n`;
+  output += `    removed: []const Removed = &.{},\n`;
+  output += `};\n\n`;
+  output += `pub const tables = [_]Table{\n`;
+  for (const table of tables) {
+    output += `    .{\n`;
+    output += `        .name = ${JSON.stringify(table.name)},\n`;
+    output += `        .fields = &.{\n`;
+    for (const field of table.fields) output += `            ${JSON.stringify(field)},\n`;
+    output += `        },\n`;
+    if (table.removed.length > 0) {
+      output += `        .removed = &.{\n`;
+      for (const r of table.removed) {
+        let fields = `.name = ${JSON.stringify(r.name)}`;
+        if (r.replaced_by) fields += `, .replaced_by = ${JSON.stringify(r.replaced_by)}`;
+        if (r.drop_in) fields += `, .drop_in = true`;
+        output += `            .{ ${fields} },\n`;
+      }
+      output += `        },\n`;
+    }
+    output += `    },\n`;
+  }
+  output += `};\n`;
+  return output;
+}
+
 function main(argv = process.argv.slice(2)) {
   const unknown = argv.filter((arg) => arg !== "--check");
   if (unknown.length > 0) throw new SpecError(`unknown option ${unknown[0]}`);
   const check = argv.includes("--check");
+  const entries = readEntries();
   const symbols = buildGraph();
-  const output = renderGraph(symbols);
+  const outputs = [
+    [OUT_FILE, renderGraph(symbols)],
+    [ZIG_FILE, renderFields(fieldTables(symbols, entries))],
+  ];
   if (check) {
-    let current;
-    try {
-      current = fs.readFileSync(OUT_FILE, "utf8");
-    } catch (error) {
-      if (error.code === "ENOENT") {
-        throw new SpecError(`${OUT_FILE} is missing. Run node tools/build-lsp.js`);
+    for (const [file, output] of outputs) {
+      let current;
+      try {
+        current = fs.readFileSync(file, "utf8");
+      } catch (error) {
+        if (error.code === "ENOENT") {
+          throw new SpecError(`${file} is missing. Run node tools/build-lsp.js`);
+        }
+        throw error;
       }
-      throw error;
-    }
-    if (current !== output) {
-      throw new SpecError(`${OUT_FILE} is stale. Run node tools/build-lsp.js`);
+      if (current !== output) {
+        throw new SpecError(`${file} is stale. Run node tools/build-lsp.js`);
+      }
     }
     console.log(`Checked ${symbols.size} standard library symbols`);
     return;
   }
-  fs.mkdirSync(path.dirname(OUT_FILE), {recursive: true});
-  fs.writeFileSync(OUT_FILE, output);
-  console.log(`Generated ${OUT_FILE}`);
+  for (const [file, output] of outputs) {
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, output);
+    console.log(`Generated ${file}`);
+  }
   console.log(`  ${symbols.size} symbols`);
 }
 
@@ -666,7 +773,10 @@ if (require.main === module) {
 module.exports = {
   SpecError,
   buildGraph,
+  fieldTables,
   main,
+  readEntries,
+  renderFields,
   parseFrontmatter,
   renderGraph,
   validateEntry,

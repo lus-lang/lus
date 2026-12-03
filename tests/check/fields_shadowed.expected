@@ -1,0 +1,2 @@
+fields_shadowed.lus:2:1: warning: global 'os' is assigned without a 'global' declaration [implicit-global]
+fields_shadowed.lus:9:14: warning: `utf8` has no field `nosuch`. [unknown-field]

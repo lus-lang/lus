@@ -140,3 +140,16 @@ local function a_format_of_variables_is_hinted_and_kept_test()
     assert(out:find("format-to-interpolation", 1, true), out)
     assert(read("format.lus") == source, read("format.lus"))
 end
+
+-- `fs.remove` raises on failure where `os.remove` returned nil and a
+-- message, so the spec marks no drop-in replacement and the fix leaves the
+-- call alone.
+local function a_removed_function_without_a_drop_in_is_kept_test()
+    local source = 'global fs, os\nos.remove("old.log")\n'
+    write("removed.lus", source)
+    local ok, out = run("check --fix removed.lus")
+    assert(not ok, out)
+    local message = "`os.remove` was removed from Lus. Use `fs.remove`. [unknown-field]"
+    assert(out:find(message, 1, true), out)
+    assert(read("removed.lus") == source, read("removed.lus"))
+end

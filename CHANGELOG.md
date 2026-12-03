@@ -185,6 +185,7 @@ Lus 2.0 is a new runtime with a compiler to machine code, a new garbage collecto
   - `--strict`: Reports where a file departs from the strict style.
   - `--list`: Prints every diagnostic code with its severity and summary.
   - [`-- lus: allow(CODE)`](/manual/tools#suppressing-a-diagnostic): Suppresses the named warnings and hints for a line, a statement, or a file.
+- Added the [`unknown-field`](/manual/tools#missing-library-fields) diagnostic to `lus check` and the language server, which reports a read of a field that a standard library table lacks and names the replacement of a removed Lua function such as `os.remove`.
 - Added [`lus doc`](/manual/tools#documentation), which generates Markdown, JSON, or HTML reference documentation from doc comments.
 - Added [`lus ast`](/manual/tools#lus-ast), which prints the syntax tree of a file as JSON.
 - Added [`lus build`](/manual/tools#standalone-executables), which bundles a script and the modules it requires into one executable.

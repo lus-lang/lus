@@ -1,0 +1,26 @@
+-- Reads of fields that a standard library table lacks.
+os.remove("old.log")
+os.rename("a.txt", "b.txt")
+print(string.nosuch, fs.remov("g"), vector.archive.zip.lst)
+print(string["uper"]("x"), math.pi, fs.path.join("a", "b"))
+
+-- A feature test reads a field that may be absent.
+local remove = os.rename or fs.move
+
+if not table.nosuch then
+    print(remove)
+end
+
+-- A program that extends a table opts that table out.
+function table.extra(t)
+    return t
+end
+
+print(table.extra({}), table.other)
+
+-- So does a local or a parameter of the same name.
+local function f(io)
+    return io.nosuch
+end
+
+print(f({ nosuch = 1 }))

@@ -6,7 +6,10 @@ const path = require("path");
 const {
   SpecError,
   buildGraph,
+  fieldTables,
   parseFrontmatter,
+  readEntries,
+  renderFields,
   renderGraph,
   validateEntry,
 } = require("./build-lsp.js");
@@ -83,5 +86,33 @@ const second = renderGraph(graph);
 assert.equal(first, second);
 assert.match(first, /M\.symbols = \{/);
 assert.doesNotMatch(first, /M\.signatures = \{/);
+
+// The field table of the unknown-field check.
+const removed = {...parsed.frontmatter, stability: "removed", replaced_by: "fs.remove"};
+validateEntry(removed, "removed.md");
+validateEntry({...removed, drop_in: true}, "removed.md");
+assert.throws(
+  () => validateEntry({...parsed.frontmatter, replaced_by: "fs.remove"}, "bad.md"),
+  (error) => error instanceof SpecError && /replaced_by is valid only for removed entries/.test(error.message),
+);
+assert.throws(
+  () => validateEntry({...parsed.frontmatter, stability: "removed", drop_in: true}, "bad.md"),
+  (error) => error instanceof SpecError && /drop_in requires replaced_by/.test(error.message),
+);
+
+const tables = fieldTables(graph, readEntries(path.join(__dirname, "..", "spec", "stdlib")));
+const byName = new Map(tables.map((table) => [table.name, table]));
+assert.ok(byName.get("string").fields.includes("upper"));
+assert.ok(byName.get("fs").fields.includes("path"));
+assert.ok(byName.get("vector.archive.zip").fields.includes("list"));
+assert.ok(!byName.has("tcp_socket"));
+assert.ok(!byName.get("os").fields.includes("remove"));
+assert.deepEqual(byName.get("os").removed, [
+  {name: "remove", replaced_by: "fs.remove", drop_in: false},
+  {name: "rename", replaced_by: "fs.move", drop_in: false},
+]);
+const zig = renderFields(tables);
+assert.match(zig, /pub const tables = \[_\]Table\{/);
+assert.match(zig, /\.{ \.name = "remove", \.replaced_by = "fs\.remove" },/);
 
 console.log(`Validated ${graph.size} standard library symbols`);

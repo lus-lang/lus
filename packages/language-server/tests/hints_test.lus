@@ -49,3 +49,19 @@ local function warnings_of_check_are_not_duplicated_test()
         assert(d.code ~= "unused-local")
     end
 end
+
+local function a_removed_library_function_is_a_warning_test()
+    local list = diagnostics_of('os.remove("old.log")\nprint(fs.remov)\n')
+    local messages = {}
+
+    for _, d in ipairs(list) do
+        if d.code == "unknown-field" then
+            assert(d.severity == 2)
+            messages[#messages + 1] = d.message
+        end
+    end
+
+    assert(#messages == 2, #messages)
+    assert(messages[1] == "`os.remove` was removed from Lus. Use `fs.remove`.", messages[1])
+    assert(messages[2] == "`fs` has no field `remov`. Did you mean `fs.remove`?", messages[2])
+end

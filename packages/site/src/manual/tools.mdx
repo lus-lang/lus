@@ -116,6 +116,7 @@ Every diagnostic has a code that stays the same between releases, so a tool can 
 | `self-assign` | warning | A variable or field is assigned to itself. |
 | `deprecated-pcall` | warning | `pcall` or `xpcall` is used where Lus has `catch`. |
 | `deprecated` | warning | A deprecated library function or constant is used. |
+| `unknown-field` | warning | A field of a standard library table is read that the table does not have. |
 | `pledge-after-seal` | warning | A `pledge` follows `pledge("seal")` and has no effect. |
 | `catch-operand` | hint | A comparison, an `and`, or an `or` after `catch` is part of its operand. |
 | `use-from` | hint | Fields of one table are copied into same-named locals one by one. |
@@ -194,6 +195,17 @@ print(table.concat(parts, "\n"))
 --> b
 --> c
 ```
+
+### Missing library fields
+
+A field that a table of the standard library lacks reads as `nil`, so a call of it fails only when its line runs. `lus check` knows the fields of every library table from the [standard library reference](/manual/api) and reports a read of any other field as `unknown-field`. For a Lua function that Lus removed, the message names the function that takes its place. For a misspelled name, it names the closest field of the table.
+
+```lus nocheck
+os.remove("old.log")  -- `os.remove` was removed from Lus. Use `fs.remove`. [unknown-field]
+print(fs.remov)  -- `fs` has no field `remov`. Did you mean `fs.remove`? [unknown-field]
+```
+
+A program opts a library table out when it adds a field to the table, as `function string.shout(s)` does, assigns the global, or declares a local of the same name. A read that tests whether a field exists, such as an operand of `or` in `os.rename or fs.move` or the whole condition of an `if`, is not reported.
 
 ### Lua idioms with a Lus form
 
@@ -345,6 +357,7 @@ A file whose name ends in `_test.lus` is checked as a [test file](/manual/testin
 | `use-optional-chain` | `a and a.b and a.b.c` becomes `a?.b?.c`, which yields the same `nil` or `false` when a step is missing. |
 | `deprecated-pcall` | `pcall(f, ...)` becomes `catch f(...)`. `xpcall(f, h, ...)` becomes `catch[h] f(...)`. Both rewrites apply when `f` is a name or a field and the call is not an operand of an operator. |
 | `deprecated` | `string.len(s)` becomes `#s` when `s` is a string literal, a string with interpolation, or a call of `tostring`. `vector.size(v)` becomes `#v` when `v` is a call of `vector.create`, `vector.fromstring`, or `vector.clone`. `utf8.char` becomes `string.char`. `utf8.charpattern` becomes `"."`. `os.time()` becomes `time.now():epoch()`. `string.join` becomes `table.concat` for a list of string and number literals. `dofile(path)` becomes `assert(loadfile(path))()`. |
+| `unknown-field` | A removed function becomes its replacement when the reference marks the replacement as taking the same arguments and returning the same results. `os.remove` and `os.rename` keep their calls, because `fs.remove` and `fs.move` raise an error where the Lua functions returned `nil` and a message. |
 | `use-if-assign` | The declaration moves into the condition of the `if`. |
 | `use-continue` | Each `goto` becomes `continue`. The label is deleted. |
 | `blank-line-around-block`, `prefer-double-quotes`, `trailing-comma` | The blank line, the double quotes, or the comma is written. |

@@ -1,0 +1,6 @@
+fields.lus:2:1: warning: `os.remove` was removed from Lus. Use `fs.remove`. [unknown-field]
+fields.lus:3:1: warning: `os.rename` was removed from Lus. Use `fs.move`. [unknown-field]
+fields.lus:4:7: warning: `string` has no field `nosuch`. [unknown-field]
+fields.lus:4:22: warning: `fs` has no field `remov`. Did you mean `fs.remove`? [unknown-field]
+fields.lus:4:37: warning: `vector.archive.zip` has no field `lst`. Did you mean `vector.archive.zip.list`? [unknown-field]
+fields.lus:5:7: warning: `string` has no field `uper`. Did you mean `string.upper`? [unknown-field]

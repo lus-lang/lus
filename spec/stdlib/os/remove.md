@@ -5,6 +5,7 @@ kind: function
 since: 0.1.0
 stability: removed
 origin: lua
+replaced_by: "fs.remove"
 params:
   - name: filename
     type: string

@@ -1,0 +1,9 @@
+-- A program that assigns the global opts its table out.
+os = { remove = print }
+os.remove("old.log")
+
+local function g(coroutine)
+    return coroutine.nosuch
+end
+
+print(g({}), utf8.nosuch)

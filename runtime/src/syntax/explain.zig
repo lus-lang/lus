@@ -383,6 +383,18 @@ pub const all = [_]Explanation{
         ,
     },
     .{
+        .code = "unknown-field",
+        .text = "A field that a library table lacks reads as `nil`, so a call of it raises \"attempt to call a nil value\" only when that line runs. The check knows the fields of every table of the standard library and reports a read of any other field. For a Lua function that Lus removed, such as `os.remove`, the message names the function that takes its place. For any other name it suggests the closest field of the table when one is a likely misspelling.\n\nA program that adds a field to a library table, assigns the global, or declares a local of the same name opts that table out. A read that is an operand of `and`, `or`, `not`, `==`, or `~=`, or the whole condition of an if or a while, is a test for the field and is not reported. `lus check --fix` renames a removed function only when its replacement takes the same arguments and returns the same results.",
+        .flagged =
+        \\global fs, os
+        \\os.remove("old.log")
+        ,
+        .fixed =
+        \\global fs
+        \\fs.remove("old.log")
+        ,
+    },
+    .{
         .code = "pledge-after-seal",
         .text = "`pledge(\"seal\")` freezes the permissions of the program, so a later call of `pledge` grants nothing. Request every permission before the seal.",
         .flagged =
