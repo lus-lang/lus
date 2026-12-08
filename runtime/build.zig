@@ -349,6 +349,18 @@ pub fn build(b: *std.Build) void {
     });
     b.step("test-tls", "Check the native TLS layer against Mbed TLS").dependOn(&b.addRunArtifact(tls_test).step);
 
+    // The shim of the BoGo suite of BoringSSL, which `tools/bogo.sh` runs.
+    const bogo_shim = b.addExecutable(.{
+        .name = "lus-bogo-shim",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tls_bogo_shim.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    b.step("bogo-shim", "Build the shim of the BoGo suite of BoringSSL").dependOn(&b.addInstallArtifact(bogo_shim, .{}).step);
+
     // The C embedding library: `liblus.a`, the shared `liblus`, and the
     // header `lus.h`. Each library carries the vendored C code, so a host
     // links one file.

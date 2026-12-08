@@ -221,7 +221,7 @@
     },
     {
       "name": "lib-net",
-      "paths": ["runtime/src/lib/network.zig", "runtime/src/lib/unix.zig", "runtime/src/lib/http.zig", "runtime/src/lib/serve.zig", "runtime/src/lib/tls.zig", "runtime/src/tls/**", "runtime/src/tls_oracle_test.zig", "runtime/src/httpc.zig"],
+      "paths": ["runtime/src/lib/network.zig", "runtime/src/lib/unix.zig", "runtime/src/lib/http.zig", "runtime/src/lib/serve.zig", "runtime/src/lib/tls.zig", "runtime/src/tls/**", "runtime/src/tls_oracle_test.zig", "runtime/src/tls_bogo_shim.zig", "tests/bogo/**", "tools/bogo.sh", "runtime/src/httpc.zig"],
       "labels": ["lib"],
       "tests": ["tests/conformance/network_test.lus", "tests/conformance/netcoro_test.lus", "tests/conformance/netcli_test.lus", "tests/conformance/serve_test.lus", "tests/conformance/tls_test.lus", "tests/conformance/unix_test.lus"],
       "checks": ["unit", "faults"],
