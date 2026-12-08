@@ -11,7 +11,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const map = loadMap();
 const tracked = trackedFiles();
 const CROSS = ["*", "riscv64-linux-musl", "loongarch64-linux-musl", "powerpc64le-linux-musl", "arm-linux-musleabihf", "s390x-linux-musl"];
-const EXTRA = ["runtime", "freebsd", "android", "windows-arm64"];
+const EXTRA = ["runtime", "freebsd", "android", "windows-arm64", "oracles", "bogo"];
 
 const planFor = (...changed) => plan({map, changed, tracked});
 
@@ -138,6 +138,15 @@ test("a coverage map adds the tests that reach a file", () => {
   const testmap = {"runtime/src/lib/glob.zig": ["tests/conformance/fs_test.lus"]};
   const p = plan({map, changed: ["runtime/src/lib/glob.zig"], tracked, testmap});
   assert.ok(p.runtime[0].tests.includes("../tests/conformance/fs_test.lus"));
+});
+
+test("the codecs and TLS run against the reference libraries on every system", () => {
+  for (const file of ["runtime/src/codec/zstd/decompress.zig", "runtime/src/tls/client.zig"]) {
+    const p = planFor(file);
+    assert.deepEqual(p.runtime.map((r) => r.os), ["linux", "macos", "windows"], file);
+    for (const r of p.runtime) assert.ok(r.checks.includes("codec"), `${file} on ${r.os}`);
+  }
+  assert.ok(planFor("runtime/src/tls/client.zig").full.includes("bogo"));
 });
 
 test("CODEOWNERS lists the paths that the map denies", async () => {

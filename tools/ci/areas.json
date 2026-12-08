@@ -224,8 +224,9 @@
       "paths": ["runtime/src/lib/network.zig", "runtime/src/lib/unix.zig", "runtime/src/lib/http.zig", "runtime/src/lib/serve.zig", "runtime/src/lib/tls.zig", "runtime/src/tls/**", "runtime/src/tls_oracle_test.zig", "runtime/src/tls_bogo_shim.zig", "tests/bogo/**", "tools/bogo.sh", "runtime/src/httpc.zig"],
       "labels": ["lib"],
       "tests": ["tests/conformance/network_test.lus", "tests/conformance/netcoro_test.lus", "tests/conformance/netcli_test.lus", "tests/conformance/serve_test.lus", "tests/conformance/tls_test.lus", "tests/conformance/unix_test.lus"],
-      "checks": ["unit", "faults"],
-      "platforms": ["linux", "macos", "windows"]
+      "checks": ["unit", "faults", "codec"],
+      "platforms": ["linux", "macos", "windows"],
+      "extra": ["bogo"]
     },
     {
       "name": "lib-workers",
@@ -248,7 +249,8 @@
       "about": "The native compression codecs, which zig build test-codec checks against the reference C libraries.",
       "paths": ["runtime/src/codec/**", "tests/codec/**"],
       "labels": ["lib"],
-      "checks": ["codec"]
+      "checks": ["codec"],
+      "platforms": ["linux", "macos", "windows"]
     },
     {
       "name": "lib-data",
