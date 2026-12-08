@@ -20,3 +20,8 @@ packaging/share/** linguist-generated
 
 # GitHub leaves vendored sources out of the language statistics.
 runtime/vendor/** linguist-vendored
+
+# The test files of the reference codecs are byte exact, carriage returns
+# included.
+tests/codec/brotli/** -text
+tests/codec/zstd/** -text
