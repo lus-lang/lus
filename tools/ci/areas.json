@@ -244,6 +244,13 @@
       "checks": ["corrupt"]
     },
     {
+      "name": "codec",
+      "about": "The native compression codecs, which zig build test-codec checks against the reference C libraries.",
+      "paths": ["runtime/src/codec/**", "tests/codec/**"],
+      "labels": ["lib"],
+      "checks": ["codec"]
+    },
+    {
       "name": "lib-data",
       "paths": ["runtime/src/lib/data/**", "runtime/src/lib/lazy.zig", "runtime/src/lib/vector.zig", "runtime/src/lib/container.zig", "runtime/src/lib/glob.zig", "runtime/src/lib/debuglib.zig"],
       "labels": ["lib"]

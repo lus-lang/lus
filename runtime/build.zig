@@ -316,6 +316,24 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(unit).step);
 
+    // The native codecs checked against the reference C libraries, which
+    // only this test binary links.
+    const codec_mod = b.createModule(.{
+        .root_source_file = b.path("src/codec/oracle_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    codec_mod.linkLibrary(compressionLibrary(b, target));
+    const codec_test = b.addTest(.{
+        .root_module = codec_mod,
+        .filters = if (b.option([]const u8, "codec-filter", "Run only the codec tests whose names contain this text")) |f| b.dupeStrings(&.{f}) else &.{},
+    });
+    const codec_run = b.addRunArtifact(codec_test);
+    // The test reads the golden files of tests/codec from its directory.
+    codec_run.setCwd(b.path("../tests/codec"));
+    b.step("test-codec", "Check the native codecs against the reference C libraries").dependOn(&codec_run.step);
+
     // The C embedding library: `liblus.a`, the shared `liblus`, and the
     // header `lus.h`. Each library carries the vendored C code, so a host
     // links one file.

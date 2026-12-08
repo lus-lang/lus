@@ -152,6 +152,7 @@ const TOOL_DIRS = {
   unit: ["tests/check", "tests/doc", "tests/build", "tests/embed"],
   debug: ["tests/debug"],
   version: ["tests/version", "tests/remote", "tests/lib", "tests/cli"],
+  codec: ["tests/codec"],
 };
 
 const plansSomething = (p) => p.runtime.some((r) => r.checks.length > 0 || r.suite || r.tests) || p.full.length > 0 || p.ci || p.benches.length > 0;

@@ -34,7 +34,7 @@ const RULES = ["allowed", "denied", "egregious"];
 export const GLOBAL_CHECKS = new Set(["web", "ci"]);
 // The order in which a runtime row lists its checks, which is the order of
 // the steps of the targeted job in ci.yml.
-export const CHECK_ORDER = ["unit", "debug", "version", "doc", "direct", "stress", "wasm", "install", "diff", "oom", "corrupt", "syntax", "crash", "faults"];
+export const CHECK_ORDER = ["unit", "debug", "version", "doc", "direct", "stress", "wasm", "install", "diff", "oom", "corrupt", "syntax", "crash", "faults", "codec"];
 
 // Turns a glob into a regular expression over a path relative to the root.
 // `**` matches any run of directories, `*` any run within one name, `?`
