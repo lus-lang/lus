@@ -1,5 +1,13 @@
 const std = @import("std");
 
+/// The memory that one compile of the runtime declares as its upper bound.
+/// An optimized compile peaks near 5.4 GB, so the build runner starts only as
+/// many of them at once as the memory of the machine holds.
+fn runtimeRss() u64 {
+    const bound: u64 = 8 << 30;
+    return @min(bound, std.process.totalSystemMemory() catch bound);
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -44,6 +52,7 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{
         .name = "lus",
+        .max_rss = runtimeRss(),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -94,6 +103,7 @@ pub fn build(b: *std.Build) void {
         if (features.sqlite) rt_mod.linkLibrary(sqliteLibrary(b, target));
         const rt_exe = b.addExecutable(.{
             .name = "lus-runtime",
+            .max_rss = runtimeRss(),
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/main.zig"),
                 .target = target,
@@ -297,6 +307,7 @@ pub fn build(b: *std.Build) void {
 
     const unit = b.addTest(.{
         .root_module = lus_mod,
+        .max_rss = runtimeRss(),
         .filters = if (b.option([]const u8, "test-filter", "Run only the unit tests whose names contain this text")) |f| b.dupeStrings(&.{f}) else &.{},
         // The runner of the Zig library runs instrumented tests only under
         // the build server (`coverage_runner.zig`).
@@ -703,7 +714,7 @@ fn embedLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     if (features.sqlite) mod.addImport("vendor", vendorModule(b, target));
     mod.addOptions("build_options", options);
     linkSystemLibraries(mod, target);
-    return b.addLibrary(.{ .name = "lus", .linkage = linkage, .root_module = mod });
+    return b.addLibrary(.{ .name = "lus", .linkage = linkage, .root_module = mod, .max_rss = runtimeRss() });
 }
 
 /// Links the system libraries the runtime calls beyond those every
@@ -727,6 +738,7 @@ fn linkObjectInput(b: *std.Build, f: Features, target: std.Build.ResolvedTarget,
     mod.addImport("agent_docs", agentDocsModule(b));
     const obj = b.addObject(.{
         .name = name,
+        .max_rss = runtimeRss(),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -838,7 +850,7 @@ fn wasmModule(b: *std.Build, requested: Features, optimize: std.builtin.Optimize
     if (features.sqlite) mod.addImport("vendor", vendorModule(b, target));
     mod.addOptions("build_options", requested.resolve(b, target));
     mod.export_symbol_names = wasmExports(b);
-    const exe = b.addExecutable(.{ .name = "lus", .root_module = mod });
+    const exe = b.addExecutable(.{ .name = "lus", .root_module = mod, .max_rss = runtimeRss() });
     exe.entry = .disabled;
     exe.wasi_exec_model = .reactor;
     // The JIT installs compiled functions in the function table, so the
