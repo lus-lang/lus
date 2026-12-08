@@ -11,10 +11,12 @@ const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
 
-// The frozen legacy runtime, lockfiles, and binary or generated vendor
-// content are excluded. Everything else is held to the rule.
+// The frozen legacy runtime, lockfiles, binary or generated vendor
+// content, and the test files of the reference codecs are excluded.
+// Everything else is held to the rule.
 const EXCLUDED = [
   /^legacy\//,
+  /^tests\/codec\/(brotli|zstd)\//,
   /^packaging\/licenses\//,
   /(^|\/)pnpm-lock\.yaml$/,
   /\.(png|jpg|jpeg|gif|ico|woff2?|ttf|otf|wasm|vsix|pdf|bin)$/i,

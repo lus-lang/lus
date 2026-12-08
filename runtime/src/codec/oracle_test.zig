@@ -390,4 +390,5 @@ test "zstd decode speed" {
 
 test {
     _ = zdec;
+    _ = @import("brotli_oracle_test.zig");
 }
