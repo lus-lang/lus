@@ -210,7 +210,11 @@ jobs:
           chmod +x signed/lus
           codesign --verify --strict --verbose=2 signed/lus
           codesign --display --entitlements - --verbose=2 signed/lus
-          spctl --assess --type execute --verbose=2 signed/lus
+          # Gatekeeper assesses a bare executable as a file to open, and
+          # the result names the source, which must be a notarized
+          # Developer ID.
+          spctl --assess --type open --context context:primary-signature --verbose=2 signed/lus 2>&1 | tee spctl.txt
+          grep -q "source=Notarized Developer ID" spctl.txt
           signed/lus -v
       - name: Record a skipped check
         if: steps.download.outcome != 'success'
