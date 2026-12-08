@@ -245,6 +245,21 @@ const Socket = struct {
         return .{ .fd = fd };
     }
 
+    /// Closes the socket after the peer has read what the shim sent. A
+    /// close with unread bytes in the receive buffer sends a reset, which
+    /// can reach the runner before the last alert of the shim, so the shim
+    /// ends its side of the stream first and reads until the runner closes
+    /// or a second passes.
+    fn close(s: Socket) void {
+        _ = std.c.shutdown(s.fd, std.c.SHUT.WR);
+        var fds = [1]std.c.pollfd{.{ .fd = s.fd, .events = std.c.POLL.IN, .revents = 0 }};
+        var buf: [4096]u8 = undefined;
+        while (std.c.poll(&fds, 1, 1000) > 0) {
+            if (std.c.recv(s.fd, &buf, buf.len, 0) <= 0) break;
+        }
+        _ = std.c.close(s.fd);
+    }
+
     fn writeAll(s: Socket, data: []const u8) Exit!void {
         var rest = data;
         while (rest.len > 0) {
@@ -353,7 +368,7 @@ fn run(io: std.Io, gpa: std.mem.Allocator, o: *Options) Exit!void {
     }
 
     var sock = try Socket.connect(o);
-    defer _ = std.c.close(sock.fd);
+    defer sock.close();
     var id: [8]u8 = undefined;
     std.mem.writeInt(u64, &id, o.shim_id, .little);
     try sock.writeAll(&id);
