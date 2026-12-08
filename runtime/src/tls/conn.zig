@@ -311,6 +311,9 @@ pub const Conn = struct {
     servername: ?[]u8 = null,
 
     received_close: bool = false,
+    /// Whether an alert in the clear is still taken, from the hello of a
+    /// TLS 1.3 server to the first encrypted record of its client.
+    plain_alerts: bool = false,
     sent_close: bool = false,
     sent_first_record: bool = false,
     empty_records: u8 = 0,
@@ -574,8 +577,14 @@ pub const Conn = struct {
             return c.countEmpty();
         }
         if (c.read_prot) |*p| {
+            // A client that rejects the flight of a TLS 1.3 server before
+            // it has keys of its own may send its alert in the clear, as
+            // Mbed TLS does. OpenSSL takes such an alert until the first
+            // encrypted record of the client, and so does this server.
+            if (tls13 and ctype == ContentType.alert and c.plain_alerts) return c.handleAlert(body);
             if (tls13 and ctype != ContentType.application_data)
                 return c.fail(.unexpected_message, "the peer sent a record in the clear after encryption began", .{});
+            c.plain_alerts = false;
             const opened = p.open(hdr, body) orelse
                 return c.fail(.bad_record_mac, "a record from the peer did not authenticate", .{});
             ctype = opened.ctype;

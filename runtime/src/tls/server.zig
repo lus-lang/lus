@@ -350,6 +350,7 @@ fn hello13(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello) Error!Step {
     const n = suites.hashLen(suite.hash());
     c.setWriteProtection(suites.trafficProtection(suite, hs.server_hs[0..n]));
     try c.setReadProtection(suites.trafficProtection(suite, hs.client_hs[0..n]));
+    c.plain_alerts = true;
 
     // EncryptedExtensions.
     {
