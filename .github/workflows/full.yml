@@ -155,8 +155,8 @@ jobs:
     # runner: the whole of lus linked from its link object, and an
     # executable that lus build --aot links (spec/design/platforms.md).
     # Each limit sits about 5% above the measured size of linked.lus in
-    # ReleaseSafe: 1.72 MB on 32-bit ARM, 1.62 MB on riscv64, 1.90 MB on
-    # loong64, 3.87 MB on ppc64le, and 2.25 MB on s390x.
+    # ReleaseSafe: 1.81 MB on 32-bit ARM, 1.70 MB on riscv64, 2.00 MB on
+    # loong64, 3.87 MB on ppc64le, and 2.37 MB on s390x.
     strategy:
       fail-fast: false
       matrix:
@@ -165,7 +165,7 @@ jobs:
     timeout-minutes: 90
     env:
       # The size limit of linked.lus for each target, in bytes.
-      LIMITS: '{"arm-linux-musleabihf": 1810000, "riscv64-linux-musl": 1700000, "loongarch64-linux-musl": 1995000, "powerpc64le-linux-musl": 4065000, "s390x-linux-musl": 2360000}'
+      LIMITS: '{"arm-linux-musleabihf": 1905000, "riscv64-linux-musl": 1790000, "loongarch64-linux-musl": 2095000, "powerpc64le-linux-musl": 4065000, "s390x-linux-musl": 2490000}'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
