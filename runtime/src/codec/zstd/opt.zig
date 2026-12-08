@@ -426,8 +426,8 @@ fn optLdmGetNextMatchAndUpdateSeqStore(o: *OptLdm, curr_pos_in_block: u32, block
 }
 
 fn optLdmMaybeAddMatch(matches: []Match, nb_matches: *u32, o: *const OptLdm, curr_pos_in_block: u32, min_match: u32) void {
-    const pos_diff = curr_pos_in_block - o.start_pos_in_block;
-    const candidate_match_length = o.end_pos_in_block - o.start_pos_in_block - pos_diff;
+    const pos_diff = curr_pos_in_block -% o.start_pos_in_block;
+    const candidate_match_length = o.end_pos_in_block -% o.start_pos_in_block -% pos_diff;
     if (curr_pos_in_block < o.start_pos_in_block or curr_pos_in_block >= o.end_pos_in_block or candidate_match_length < min_match) return;
     if (nb_matches.* == 0 or (candidate_match_length > matches[nb_matches.* - 1].len and nb_matches.* < opt_num)) {
         const candidate_off_base = sequences.offsetToOffBase(o.offset);

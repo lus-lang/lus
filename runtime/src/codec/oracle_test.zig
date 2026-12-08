@@ -21,12 +21,16 @@ const c = struct {
 
 const zstd_c_compression_level = 100;
 const zstd_c_checksum_flag = 201;
+const zstd_c_window_log = 101;
+const zstd_c_enable_long_distance_matching = 160;
 
-fn referenceZstd(gpa: std.mem.Allocator, src: []const u8, level: i32, checksum: bool) ![]u8 {
+fn referenceZstd(gpa: std.mem.Allocator, src: []const u8, opts: zstd.Options) ![]u8 {
     const cctx = c.ZSTD_createCCtx() orelse return error.OutOfMemory;
     defer _ = c.ZSTD_freeCCtx(cctx);
-    _ = c.ZSTD_CCtx_setParameter(cctx, zstd_c_compression_level, level);
-    _ = c.ZSTD_CCtx_setParameter(cctx, zstd_c_checksum_flag, @intFromBool(checksum));
+    _ = c.ZSTD_CCtx_setParameter(cctx, zstd_c_compression_level, opts.level);
+    _ = c.ZSTD_CCtx_setParameter(cctx, zstd_c_checksum_flag, @intFromBool(opts.checksum));
+    _ = c.ZSTD_CCtx_setParameter(cctx, zstd_c_enable_long_distance_matching, @backingInt(opts.long_distance));
+    _ = c.ZSTD_CCtx_setParameter(cctx, zstd_c_window_log, opts.window_log);
     const cap = c.ZSTD_compressBound(src.len);
     const buf = try gpa.alloc(u8, cap);
     errdefer gpa.free(buf);
@@ -43,10 +47,10 @@ const Stats = struct {
     unsupported: usize = 0,
 };
 
-fn checkZstd(gpa: std.mem.Allocator, name: []const u8, src: []const u8, level: i32, stats: *Stats) !void {
-    const want = try referenceZstd(gpa, src, level, true);
+fn checkZstd(gpa: std.mem.Allocator, name: []const u8, src: []const u8, opts: zstd.Options, stats: *Stats) !void {
+    const want = try referenceZstd(gpa, src, opts);
     defer gpa.free(want);
-    const got = zstd.compressAlloc(gpa, src, .{ .level = level }) catch |e| switch (e) {
+    const got = zstd.compressAlloc(gpa, src, opts) catch |e| switch (e) {
         error.Unsupported => {
             stats.unsupported += 1;
             return;
@@ -57,7 +61,7 @@ fn checkZstd(gpa: std.mem.Allocator, name: []const u8, src: []const u8, level: i
     stats.checked += 1;
     if (!std.mem.eql(u8, want, got)) {
         const first = std.mem.indexOfDiff(u8, want, got) orelse 0;
-        std.debug.print("zstd level {d} on {s} ({d} bytes): frame differs at byte {d}, reference {d} bytes, native {d} bytes\n", .{ level, name, src.len, first, want.len, got.len });
+        std.debug.print("zstd level {d} ldm {t} window {d} on {s} ({d} bytes): frame differs at byte {d}, reference {d} bytes, native {d} bytes\n", .{ opts.level, opts.long_distance, opts.window_log, name, src.len, first, want.len, got.len });
         return error.FrameDiffers;
     }
     const back = try gpa.alloc(u8, src.len + 1);
@@ -112,7 +116,70 @@ test "zstd frames equal the reference at every level" {
         break :blk l;
     };
     for (levels) |level| {
-        for (cases.items) |case| try checkZstd(gpa, case.name, case.data, level, &stats);
+        for (cases.items) |case| try checkZstd(gpa, case.name, case.data, .{ .level = level }, &stats);
     }
     std.debug.print("zstd oracle: {d} frames equal, {d} not yet native\n", .{ stats.checked, stats.unsupported });
+}
+
+/// Data whose matches lie far apart: random blocks that recur after
+/// other random blocks, so only a long window or long distance matching
+/// finds them.
+fn farRepeats(gpa: std.mem.Allocator, block: usize, blocks: usize, seed: u64) ![]u8 {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const random = prng.random();
+    const distinct = try gpa.alloc(u8, block * 3);
+    defer gpa.free(distinct);
+    random.bytes(distinct);
+    const buf = try gpa.alloc(u8, block * blocks);
+    for (0..blocks) |i| {
+        const pick = random.uintLessThan(usize, 3);
+        @memcpy(buf[i * block ..][0..block], distinct[pick * block ..][0..block]);
+        // A few changed bytes cut the long matches short.
+        for (0..4) |_| buf[i * block + random.uintLessThan(usize, block)] = random.int(u8);
+    }
+    return buf;
+}
+
+test "zstd frames equal the reference with long distance matching and set windows" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const gpa = std.testing.allocator;
+    var cases: std.ArrayList(Case) = .empty;
+    const shapes = [_]struct { block: usize, blocks: usize }{ .{ .block = 1000, .blocks = 40 }, .{ .block = 70_000, .blocks = 9 }, .{ .block = 300_000, .blocks = 7 } };
+    for (shapes, 0..) |shape, i| {
+        try cases.append(arena, .{ .name = try std.fmt.allocPrint(arena, "far repeats {d}x{d}", .{ shape.blocks, shape.block }), .data = try farRepeats(arena, shape.block, shape.blocks, i + 1) });
+    }
+    for ([_]f64{ 0.3, 0.8 }) |p| {
+        const buf = try arena.alloc(u8, 1_500_000);
+        datagen.genBuffer(buf, p, 0, 77);
+        try cases.append(arena, .{ .name = try std.fmt.allocPrint(arena, "datagen p={d} size={d}", .{ p, buf.len }), .data = buf });
+    }
+    {
+        const buf = try arena.alloc(u8, 2_500_000);
+        @memset(buf, 'q');
+        try cases.append(arena, .{ .name = "one byte repeated", .data = buf });
+    }
+    var stats: Stats = .{};
+    const levels = [_]i32{ -5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22 };
+    for (levels) |level| {
+        for (cases.items) |case| {
+            try checkZstd(gpa, case.name, case.data, .{ .level = level, .long_distance = .enable }, &stats);
+            try checkZstd(gpa, case.name, case.data, .{ .level = level, .long_distance = .enable, .window_log = 17 }, &stats);
+            try checkZstd(gpa, case.name, case.data, .{ .level = level, .window_log = 10 }, &stats);
+        }
+    }
+    std.debug.print("zstd long distance oracle: {d} frames equal\n", .{stats.checked});
+}
+
+test "zstd level 22 turns long distance matching on past 64 MiB" {
+    const gpa = std.testing.allocator;
+    // Far repeats of 1 MiB blocks keep the input compressible, so the
+    // slowest level finishes in seconds.
+    const data = try farRepeats(gpa, 1 << 20, 65, 9);
+    defer gpa.free(data);
+    try std.testing.expect((try zstd.cparamsFor(.{ .level = 22 }, data.len)).ldm);
+    var stats: Stats = .{};
+    try checkZstd(gpa, "far repeats 65x1MiB", data, .{ .level = 22 }, &stats);
+    try checkZstd(gpa, "far repeats 65x1MiB", data, .{ .level = 19, .long_distance = .enable }, &stats);
 }

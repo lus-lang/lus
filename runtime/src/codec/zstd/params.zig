@@ -165,6 +165,12 @@ pub fn adjust(cp_in: CParams, src_size: u64) CParams {
 /// (`ZSTD_getCParams_internal` followed by the adjustment of
 /// `ZSTD_getCParamsFromCCtxParams`).
 pub fn forLevel(level: i32, src_size: u64) CParams {
+    return adjust(forLevelUnadjusted(level, src_size), src_size);
+}
+
+/// The parameters of a level after the adjustment that reading the table
+/// applies (`ZSTD_getCParams_internal`).
+pub fn forLevelUnadjusted(level: i32, src_size: u64) CParams {
     const r_size = src_size;
     const kb: u64 = 1024;
     const table_id: usize = @as(usize, @intFromBool(r_size <= 256 * kb)) + @intFromBool(r_size <= 128 * kb) + @intFromBool(r_size <= 16 * kb);
@@ -174,9 +180,5 @@ pub fn forLevel(level: i32, src_size: u64) CParams {
         const clamped = @max(min_clevel, level);
         cp.target_length = @intCast(-clamped);
     }
-    // The level table is adjusted twice: once when it is read, once when
-    // the context applies it. The second pass changes nothing more, but
-    // it is kept so the two stay in step with the reference.
-    cp = adjust(cp, src_size);
     return adjust(cp, src_size);
 }

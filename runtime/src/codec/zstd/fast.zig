@@ -19,10 +19,9 @@ pub fn fillHashTable(ms: *MatchState, end_idx: usize) void {
     const h_bits = ms.cp.hash_log;
     const mls = ms.cp.min_match;
     const base = ms.base;
-    const iend = end_idx - match.hash_read_size;
     const step = 3;
     var ip: usize = ms.next_to_update;
-    while (ip + step < iend + 2) : (ip += step) {
+    while (ip + step + match.hash_read_size < end_idx + 2) : (ip += step) {
         ms.hash_table[hashPtr(base + ip, h_bits, mls)] = @intCast(ip);
     }
 }

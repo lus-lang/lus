@@ -13,6 +13,7 @@ const dfast = @import("dfast.zig");
 const lazy = @import("lazy.zig");
 const opt = @import("opt.zig");
 const split = @import("split.zig");
+const ldm = @import("ldm.zig");
 
 const CParams = params.CParams;
 const Strategy = params.Strategy;
@@ -28,10 +29,36 @@ const rle_max_length = 25;
 
 pub const Error = error{ OutOfMemory, DstSizeTooSmall, Unsupported } || error{ Generic, TableLogTooLarge };
 
+pub const Switch = enum { auto, enable, disable };
+
 pub const Options = struct {
     level: i32 = params.default_clevel,
     checksum: bool = true,
+    /// Long distance matching, which the levels turn on by themselves
+    /// for windows of 128 MiB from btopt up. Turned on here, it raises
+    /// the window to 128 MiB unless `window_log` sets it.
+    long_distance: Switch = .auto,
+    /// The base-2 logarithm of the window, from 10 to 31, or 0 for the
+    /// level's own window. The window never grows past the input.
+    window_log: u8 = 0,
 };
+
+/// The parameters for `opts` and a source of `src_size` bytes
+/// (`ZSTD_getCParamsFromCCtxParams`).
+pub fn cparamsFor(opts: Options, src_size: u64) error{Unsupported}!struct { cp: CParams, ldm: bool } {
+    if (opts.window_log != 0 and (opts.window_log < params.windowlog_absolutemin or opts.window_log > 31)) return error.Unsupported;
+    const level = std.math.clamp(opts.level, params.min_clevel, params.max_clevel);
+    var cp = params.forLevelUnadjusted(level, src_size);
+    if (opts.long_distance == .enable) cp.window_log = ldm.default_window_log;
+    if (opts.window_log != 0) cp.window_log = opts.window_log;
+    cp = params.adjust(cp, src_size);
+    const use_ldm = switch (opts.long_distance) {
+        .auto => params.useLdm(cp),
+        .enable => true,
+        .disable => false,
+    };
+    return .{ .cp = cp, .ldm = use_ldm };
+}
 
 /// `ZSTD_compressBound`: the largest frame that `src_size` bytes can
 /// produce.
@@ -126,6 +153,7 @@ const Context = struct {
     block_size_max: usize,
     compressor: BlockCompressor,
     split_ws: presplit.Workspace = .{},
+    ldm_state: ?*ldm.State = null,
 
     fn prevState(c: *Context) *BlockState {
         return &c.states[c.prev];
@@ -143,14 +171,18 @@ const Context = struct {
 
     /// `ZSTD_buildSeqStore`. Returns false when the block is too small to
     /// try.
-    fn buildSeqStore(c: *Context, src: []const u8) bool {
+    fn buildSeqStore(c: *Context, src: []const u8) Error!bool {
         if (src.len < min_cblock_size + block_header_size + 1 + 1) return false;
         c.ss.reset();
         const ms = &c.ms;
         const curr: u32 = @intCast(c.windowIndex(src.ptr));
         if (curr > ms.next_to_update + 384) ms.next_to_update = curr - @min(192, curr - ms.next_to_update - 384);
         c.nextState().rep = c.prevState().rep;
-        const last_ll = c.compressor(ms, &c.ss, &c.nextState().rep, curr, src.len);
+        const last_ll = if (c.ldm_state) |ls| blk: {
+            var rs: match.RawSeqStore = .{ .seq = ls.seq_buf };
+            ls.generateSequences(&rs, src) catch return error.DstSizeTooSmall;
+            break :blk ldm.blockCompress(&rs, ms, &c.ss, &c.nextState().rep, c.compressor, curr, src.len);
+        } else c.compressor(ms, &c.ss, &c.nextState().rep, curr, src.len);
         c.ss.storeLastLiterals(src[src.len - last_ll ..]);
         return true;
     }
@@ -163,7 +195,7 @@ const Context = struct {
     /// store raw and 1 for a block of one repeated byte.
     fn compressBlockInternal(c: *Context, dst: []u8, src: []const u8) Error!usize {
         var c_size: usize = 0;
-        if (c.buildSeqStore(src)) {
+        if (try c.buildSeqStore(src)) {
             c_size = try sequences.entropyCompressSeqStore(&c.ss, &c.prevState().entropy, &c.nextState().entropy, c.entropyOptions(), dst, src.len);
             if (!c.is_first_block and c_size < rle_max_length and isRle(src)) {
                 c_size = 1;
@@ -209,7 +241,7 @@ const Context = struct {
     /// `ZSTD_compressBlock_splitBlock`: the block and its header, as one
     /// block or as several.
     fn compressBlockSplit(c: *Context, dst: []u8, src: []const u8, last: bool) Error!usize {
-        if (!c.buildSeqStore(src)) return noCompressBlock(dst, src, last);
+        if (!try c.buildSeqStore(src)) return noCompressBlock(dst, src, last);
         var partitions: [split.max_nb_block_splits + 1]u32 = undefined;
         const num_splits = split.deriveSplits(c.splitEnv(), &c.ss, &partitions);
         var d_rep = c.prevState().rep;
@@ -293,8 +325,8 @@ const Context = struct {
 /// Compresses `src` into one frame in `dst`, which must hold at least
 /// `compressBound(src.len)` bytes, and returns the size of the frame.
 pub fn compress(gpa: std.mem.Allocator, dst: []u8, src: []const u8, opts: Options) Error!usize {
-    const level = std.math.clamp(opts.level, params.min_clevel, params.max_clevel);
-    const cp = params.forLevel(level, src.len);
+    const sel = try cparamsFor(opts, src.len);
+    const cp = sel.cp;
     if (dst.len < frame_header_size_max) return error.DstSizeTooSmall;
     var op = writeFrameHeader(dst, cp, opts.checksum, src.len);
     if (src.len > 0) {
@@ -314,6 +346,13 @@ pub fn compress(gpa: std.mem.Allocator, dst: []u8, src: []const u8, opts: Option
         }
         var ss = try SeqStore.init(gpa, block_size_max / divider + 1, block_size_max);
         defer ss.deinit(gpa);
+        var ldm_state: ?ldm.State = null;
+        defer if (ldm_state) |*ls| ls.deinit(gpa);
+        if (sel.ldm) {
+            var lp: ldm.Params = .{};
+            lp.adjust(cp);
+            ldm_state = try ldm.State.init(gpa, lp, src, block_size_max);
+        }
         const c = try gpa.create(Context);
         defer gpa.destroy(c);
         c.* = .{
@@ -323,6 +362,7 @@ pub fn compress(gpa: std.mem.Allocator, dst: []u8, src: []const u8, opts: Option
             .ss = ss,
             .block_size_max = block_size_max,
             .compressor = compressor,
+            .ldm_state = if (ldm_state) |*ls| ls else null,
         };
         op += try c.compressFrameChunk(dst[op..], src);
         ms = c.ms;

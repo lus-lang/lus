@@ -14,6 +14,21 @@ const hashPtr = match.hashPtr;
 
 const repcode1_to_offbase = 1;
 
+/// `ZSTD_fillDoubleHashTableForCCtx` with the fast fill: every third
+/// position from `next_to_update` up to `end` goes into both tables.
+pub fn fillDoubleHashTable(ms: *MatchState, end_idx: usize) void {
+    const h_bits_l = ms.cp.hash_log;
+    const h_bits_s = ms.cp.chain_log;
+    const mls = ms.cp.min_match;
+    const base = ms.base;
+    const step = 3;
+    var ip: usize = ms.next_to_update;
+    while (ip + step - 1 + match.hash_read_size <= end_idx) : (ip += step) {
+        ms.chain_table[hashPtr(base + ip, h_bits_s, mls)] = @intCast(ip);
+        ms.hash_table[hashPtr(base + ip, h_bits_l, 8)] = @intCast(ip);
+    }
+}
+
 pub fn compressBlock(ms: *MatchState, ss: *SeqStore, rep: *[3]u32, istart: usize, src_size: usize) usize {
     return switch (ms.cp.min_match) {
         5 => compressBlockGeneric(ms, ss, rep, istart, src_size, 5),
