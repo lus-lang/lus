@@ -334,6 +334,21 @@ pub fn build(b: *std.Build) void {
     codec_run.setCwd(b.path("../tests/codec"));
     b.step("test-codec", "Check the native codecs against the reference C libraries").dependOn(&codec_run.step);
 
+    // The native TLS layer against Mbed TLS, which only this test binary
+    // links.
+    const tls_mod = b.createModule(.{
+        .root_source_file = b.path("src/tls_oracle_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    tls_mod.linkLibrary(tlsLibrary(b, target));
+    const tls_test = b.addTest(.{
+        .root_module = tls_mod,
+        .filters = if (b.option([]const u8, "tls-filter", "Run only the TLS oracle tests whose names contain this text")) |f| b.dupeStrings(&.{f}) else &.{},
+    });
+    b.step("test-tls", "Check the native TLS layer against Mbed TLS").dependOn(&b.addRunArtifact(tls_test).step);
+
     // The C embedding library: `liblus.a`, the shared `liblus`, and the
     // header `lus.h`. Each library carries the vendored C code, so a host
     // links one file.
