@@ -834,3 +834,5 @@ fn readFinished12(c: *Conn, hs: *Handshake) Error!Step {
     try conn.endOfFlight(c);
     return .done;
 }
+
+// Probe: plans the codec, TLS, and BoGo checks on every system.

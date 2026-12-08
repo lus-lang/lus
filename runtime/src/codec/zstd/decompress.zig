@@ -1620,3 +1620,5 @@ test "default sequence tables equal the reference tables" {
     try std.testing.expectEqual(SeqSymbol{ .next_state = 16, .add_bits = 7, .nb_bits = 4, .base = 125 }, of_default[15]);
     try std.testing.expectEqual(SeqSymbol{ .next_state = 0, .add_bits = 24, .nb_bits = 5, .base = 16777213 }, of_default[31]);
 }
+
+// Probe: plans the codec, TLS, and BoGo checks on every system.
