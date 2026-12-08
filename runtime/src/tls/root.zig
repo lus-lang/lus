@@ -174,4 +174,5 @@ test {
     _ = pem;
     _ = suites;
     _ = @import("tests.zig");
+    _ = @import("rfc8448.zig");
 }
