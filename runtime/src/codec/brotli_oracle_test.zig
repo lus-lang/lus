@@ -4,6 +4,7 @@
 const std = @import("std");
 const bdec = @import("brotli/decompress.zig");
 const benc = @import("brotli/compress.zig");
+const synth = @import("brotli_synth_cases.zig");
 const datagen = @import("datagen.zig");
 
 const c = struct {
@@ -12,6 +13,7 @@ const c = struct {
     extern fn BrotliDecoderCreateInstance(alloc: ?*const anyopaque, free: ?*const anyopaque, ctx: ?*anyopaque) ?*anyopaque;
     extern fn BrotliDecoderDestroyInstance(s: *anyopaque) void;
     extern fn BrotliDecoderSetParameter(s: *anyopaque, param: c_int, value: u32) c_int;
+    extern fn BrotliDecoderDecompress(encoded_size: usize, encoded: [*]const u8, decoded_size: *usize, decoded: [*]u8) c_int;
     extern fn BrotliDecoderDecompressStream(s: *anyopaque, avail_in: *usize, next_in: *[*]const u8, avail_out: *usize, next_out: *[*]u8, total_out: ?*usize) c_int;
 };
 
@@ -173,7 +175,8 @@ test "brotli native encoder writes the bytes of the reference" {
             for (windows) |lgwin| {
                 const want = try referenceEncode(gpa, cs.data, q, lgwin);
                 defer gpa.free(want);
-                const got = try benc.compressAlloc(gpa, cs.data, .{ .quality = q, .lgwin = lgwin });
+                var checking: CheckingAllocator = .{ .child = gpa };
+                const got = try benc.compressAlloc(checking.allocator(), cs.data, .{ .quality = q, .lgwin = lgwin });
                 defer gpa.free(got);
                 if (!std.mem.eql(u8, got, want)) {
                     if (first) std.debug.print("{s} q{d} lgwin {d}: native {d} bytes, reference {d}, first difference at {d}\n", .{ cs.name, q, lgwin, got.len, want.len, std.mem.indexOfDiff(u8, got, want) orelse 0 });
@@ -195,7 +198,8 @@ fn encodeAgainstReference(gpa: std.mem.Allocator, name: []const u8, data: []cons
         for (windows) |lgwin| {
             const want = try referenceEncode(gpa, data, q, lgwin);
             defer gpa.free(want);
-            const got = try benc.compressAlloc(gpa, data, .{ .quality = q, .lgwin = lgwin });
+            var checking: CheckingAllocator = .{ .child = gpa };
+            const got = try benc.compressAlloc(checking.allocator(), data, .{ .quality = q, .lgwin = lgwin });
             defer gpa.free(got);
             if (!std.mem.eql(u8, got, want)) {
                 std.debug.print("{s} q{d} lgwin {d}: native {d} bytes, reference {d}, first difference at {d}\n", .{ name, q, lgwin, got.len, want.len, std.mem.indexOfDiff(u8, got, want) orelse 0 });
@@ -231,6 +235,45 @@ test "brotli native encoder writes the bytes of the reference for the test files
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
+test "brotli native encoder matches the reference on random inputs" {
+    const gpa = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0xB20E);
+    const r = prng.random();
+    // Sizes around the window and block boundaries, where the encoder
+    // splits its input.
+    const edges = [_]usize{ 1008, 1024, 16 << 10, 64 << 10, 128 << 10 };
+    var failed: usize = 0;
+    const rounds = 400;
+    for (0..rounds) |round| {
+        const q: u4 = r.uintLessThan(u4, 12);
+        const lgwin: u5 = 10 + r.uintLessThan(u5, 21);
+        const cap: usize = if (q >= 10) 24 << 10 else 160 << 10;
+        var size: usize = switch (r.uintLessThan(u8, 3)) {
+            0 => r.uintLessThan(usize, 300),
+            1 => edges[r.uintLessThan(usize, edges.len)] -% 2 +% r.uintLessThan(usize, 5),
+            else => r.uintLessThan(usize, cap),
+        };
+        size = @min(size, cap);
+        const data = try gpa.alloc(u8, size);
+        defer gpa.free(data);
+        datagen.genBuffer(data, r.float(f64), r.float(f64) * 0.5, r.int(u32));
+        const want = try referenceEncode(gpa, data, q, lgwin);
+        defer gpa.free(want);
+        var checking: CheckingAllocator = .{ .child = gpa };
+        const got = try benc.compressAlloc(checking.allocator(), data, .{ .quality = q, .lgwin = lgwin });
+        defer gpa.free(got);
+        if (!std.mem.eql(u8, got, want)) {
+            std.debug.print("round {d}: {d} bytes q{d} lgwin {d}: native {d} bytes, reference {d}\n", .{ round, size, q, lgwin, got.len, want.len });
+            failed += 1;
+            continue;
+        }
+        const back = try bdec.decompressAlloc(gpa, got, size, .{ .large_window = lgwin > 24 });
+        defer gpa.free(back);
+        try std.testing.expectEqualSlices(u8, data, back);
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
 test "brotli reference test files decode like the reference" {
     const gpa = std.testing.allocator;
     var dir = try std.Io.Dir.cwd().openDir(std.testing.io, "brotli", .{ .iterate = true });
@@ -257,6 +300,29 @@ test "brotli reference test files decode like the reference" {
         n += 1;
     }
     try std.testing.expect(n > 0);
+}
+
+test "brotli synthetic streams of the reference test suite decode as expected" {
+    const gpa = std.testing.allocator;
+    for (synth.cases) |cs| {
+        var want: std.ArrayList(u8) = .empty;
+        defer want.deinit(gpa);
+        for (cs.expected) |seg| for (0..seg.times) |_| try want.appendSlice(gpa, seg.text);
+        const outcome = compareDecode(gpa, cs.compressed, 16 << 20, false) catch |e| {
+            std.debug.print("{s}\n", .{cs.name});
+            return e;
+        };
+        if (!cs.ok) {
+            if (outcome != .both_failed) std.debug.print("{s} decoded where it should fail\n", .{cs.name});
+            try std.testing.expectEqual(.both_failed, outcome);
+            continue;
+        }
+        if (outcome != .both_ok) std.debug.print("{s} failed where it should decode\n", .{cs.name});
+        try std.testing.expectEqual(.both_ok, outcome);
+        const got = try bdec.decompressAlloc(gpa, cs.compressed, 16 << 20, .{});
+        defer gpa.free(got);
+        try std.testing.expectEqualSlices(u8, want.items, got);
+    }
 }
 
 test "brotli mutated streams decode like the reference" {
@@ -314,4 +380,158 @@ test "brotli mutated streams decode like the reference" {
 test {
     _ = bdec;
     _ = benc;
+}
+
+fn nowNs() u64 {
+    return @intCast(std.Io.Clock.Timestamp.now(std.testing.io, .awake).raw.nanoseconds);
+}
+
+// Encode and decode throughput of both implementations, run with
+// LUS_CODEC_BENCH=1 in the environment. It checks only that both encoders
+// write the same bytes. LUS_CODEC_BENCH_QUALITY picks one quality, and
+// LUS_CODEC_BENCH_PROFILE=encode or decode repeats one native operation
+// for a sampling profiler.
+test "brotli speed" {
+    if (std.c.getenv("LUS_CODEC_BENCH") == null) return error.SkipZigTest;
+    // Both sides allocate with the C library, as the reference does.
+    const gpa = std.heap.c_allocator;
+    // The Zig sources of the runtime, a text corpus with real structure.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    {
+        var dir = try std.Io.Dir.cwd().openDir(std.testing.io, "../../runtime/src", .{ .iterate = true });
+        defer dir.close(std.testing.io);
+        var walker = try dir.walk(gpa);
+        defer walker.deinit();
+        while (try walker.next(std.testing.io)) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+            const data = try entry.dir.readFileAlloc(std.testing.io, entry.basename, gpa, .limited(16 << 20));
+            defer gpa.free(data);
+            try text.appendSlice(gpa, data);
+        }
+    }
+    const only = std.c.getenv("LUS_CODEC_BENCH_QUALITY");
+    for (0..12) |qi| {
+        const q: u4 = @intCast(qi);
+        if (only) |o| if (q != std.fmt.parseInt(u4, std.mem.span(o), 10) catch 0) continue;
+        // The slow qualities run over a smaller part of the corpus.
+        const data = text.items[0..@min(text.items.len, if (q >= 10) @as(usize, 1 << 20) else if (q >= 5) @as(usize, 4 << 20) else @as(usize, 16 << 20))];
+        if (std.c.getenv("LUS_CODEC_BENCH_PROFILE")) |what| {
+            // Repeats one native operation for a profiler to sample.
+            const frame = try referenceEncode(gpa, data, q, 22);
+            defer gpa.free(frame);
+            const decode = std.mem.eql(u8, std.mem.span(what), "decode");
+            for (0..if (decode) @as(usize, 3000) else 300) |_| {
+                const r = if (decode) try bdec.decompressAlloc(gpa, frame, data.len, .{}) else try benc.compressAlloc(gpa, data, .{ .quality = q, .lgwin = 22 });
+                gpa.free(r);
+            }
+            continue;
+        }
+        const rounds: usize = if (q >= 10) @as(usize, 2) else 4;
+        var best_c: u64 = std.math.maxInt(u64);
+        var best_z: u64 = std.math.maxInt(u64);
+        var best_dc: u64 = std.math.maxInt(u64);
+        var best_dz: u64 = std.math.maxInt(u64);
+        var size: usize = 0;
+        for (0..rounds) |_| {
+            const t0 = nowNs();
+            const want = try referenceEncode(gpa, data, q, 22);
+            const t1 = nowNs();
+            defer gpa.free(want);
+            const got = try benc.compressAlloc(gpa, data, .{ .quality = q, .lgwin = 22 });
+            const t2 = nowNs();
+            defer gpa.free(got);
+            if (!std.mem.eql(u8, got, want)) return error.TestUnexpectedResult;
+            best_c = @min(best_c, t1 - t0);
+            best_z = @min(best_z, t2 - t1);
+            size = got.len;
+            var out_len = data.len;
+            const out = try gpa.alloc(u8, data.len);
+            defer gpa.free(out);
+            const t3 = nowNs();
+            if (c.BrotliDecoderDecompress(want.len, want.ptr, &out_len, out.ptr) != 1) return error.ReferenceFailed;
+            const t4 = nowNs();
+            const mine = try bdec.decompressAlloc(gpa, want, data.len, .{});
+            const t5 = nowNs();
+            defer gpa.free(mine);
+            best_dc = @min(best_dc, t4 - t3);
+            best_dz = @min(best_dz, t5 - t4);
+        }
+        const mb = @as(f64, @floatFromInt(data.len)) / (1 << 20);
+        const f = struct {
+            fn rate(m: f64, ns: u64) f64 {
+                return m / (@as(f64, @floatFromInt(ns)) / 1e9);
+            }
+            fn ratio(a: u64, b: u64) f64 {
+                return @as(f64, @floatFromInt(a)) / @as(f64, @floatFromInt(b));
+            }
+        };
+        std.debug.print("q{d:>2} ratio {d:.2}: encode reference {d:>7.1} MiB/s, native {d:>7.1} MiB/s ({d:.2}x), decode reference {d:>6.0} MiB/s, native {d:>6.0} MiB/s ({d:.2}x)\n", .{
+            q,                   f.ratio(data.len, size), f.rate(mb, best_c),        f.rate(mb, best_z), f.ratio(best_c, best_z),
+            f.rate(mb, best_dc), f.rate(mb, best_dz),     f.ratio(best_dc, best_dz),
+        });
+    }
+}
+
+/// Counts the bytes in use and fills every new allocation with 0xA5, so
+/// an encoder that reads memory it never wrote gives different output.
+const CheckingAllocator = struct {
+    child: std.mem.Allocator,
+    cur: usize = 0,
+    peak: usize = 0,
+    fn allocator(self: *CheckingAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(ctx: *anyopaque, n: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *CheckingAllocator = @ptrCast(@alignCast(ctx));
+        const p = self.child.rawAlloc(n, a, ra) orelse return null;
+        @memset(p[0..n], 0xA5);
+        self.cur += n;
+        self.peak = @max(self.peak, self.cur);
+        return p;
+    }
+    fn resize(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) bool {
+        const self: *CheckingAllocator = @ptrCast(@alignCast(ctx));
+        if (!self.child.rawResize(m, a, n, ra)) return false;
+        if (n > m.len) @memset(m.ptr[m.len..n], 0xA5);
+        self.cur = self.cur - m.len + n;
+        self.peak = @max(self.peak, self.cur);
+        return true;
+    }
+    fn remap(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
+        const self: *CheckingAllocator = @ptrCast(@alignCast(ctx));
+        const p = self.child.rawRemap(m, a, n, ra) orelse return null;
+        if (n > m.len) @memset(p[m.len..n], 0xA5);
+        self.cur = self.cur - m.len + n;
+        self.peak = @max(self.peak, self.cur);
+        return p;
+    }
+    fn free(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+        const self: *CheckingAllocator = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(m, a, ra);
+        self.cur -= m.len;
+    }
+};
+
+test "brotli encoder memory follows the input and not the window" {
+    const gpa = std.testing.allocator;
+    const data = try gpa.alloc(u8, 100_000);
+    defer gpa.free(data);
+    datagen.genBuffer(data, 0.5, 0, 1);
+    for (0..12) |q| {
+        // Quality 3 uses the rolling hash of the reference for large
+        // windows, with a table of fixed size.
+        if (q == 3) continue;
+        var peaks: [2]usize = undefined;
+        for ([_]u5{ 22, 30 }, &peaks) |lgwin, *peak| {
+            var checking: CheckingAllocator = .{ .child = gpa };
+            const out = try benc.compressAlloc(checking.allocator(), data, .{ .quality = @intCast(q), .lgwin = lgwin });
+            gpa.free(out);
+            peak.* = checking.peak;
+        }
+        // The distance alphabet of a large window takes a few more bytes.
+        const slack = 64 << 10;
+        if (peaks[1] > peaks[0] + slack) std.debug.print("q{d}: {d} KiB with a window of 4 MiB, {d} KiB with 1 GiB\n", .{ q, peaks[0] >> 10, peaks[1] >> 10 });
+        try std.testing.expect(peaks[1] <= peaks[0] + slack);
+    }
 }
