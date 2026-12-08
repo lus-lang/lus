@@ -100,6 +100,7 @@ pub const Ext = struct {
     pub const post_handshake_auth: u16 = 49;
     pub const signature_algorithms_cert: u16 = 50;
     pub const key_share: u16 = 51;
+    pub const ticket_flags: u16 = 62;
     pub const renegotiation_info: u16 = 0xff01;
 };
 
@@ -155,11 +156,15 @@ pub const max_message = 1 << 17;
 const max_empty_records = 32;
 const max_warning_alerts = 4;
 const max_key_updates = 32;
+const max_early_skipped = 16384;
 /// The records a key of TLS 1.3 seals before this end replaces it, well
 /// within the limits of RFC 8446, section 5.5.
 const key_update_after: u64 = 1 << 23;
 
 pub const downgrade_tls12 = "DOWNGRD\x01";
+/// The random that JDK 11 sends in a ServerHello of TLS 1.2, which looks
+/// like a downgrade and is refused as one, as BoringSSL refuses it.
+pub const downgrade_jdk11 = "\xed\xbf\xb4\xa8\xc2\x47\x10\xff";
 pub const hello_retry_random = [32]u8{
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
     0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
@@ -206,8 +211,12 @@ pub const Handshake = struct {
     pms: [suites.max_shared_secret]u8 = undefined,
     pms_len: u8 = 0,
     retried: bool = false,
+    /// Set when the HelloRetryRequest named a group for the second share.
+    retry_group: bool = false,
     cookie: ?[]u8 = null,
     ems: bool = false,
+    /// The signature scheme the peer signed the handshake with.
+    peer_scheme: ?u16 = null,
     ccs_sent: bool = false,
     expect_ccs: bool = false,
     got_ccs: bool = false,
@@ -223,6 +232,9 @@ pub const Handshake = struct {
     peer_certs: std.ArrayList(x509.Cert) = .empty,
     /// What the peer asked of a certificate of this end.
     cert_requested: bool = false,
+    /// The certificate types of a CertificateRequest of TLS 1.2, as bits:
+    /// 1 for rsa_sign and 2 for ecdsa_sign.
+    cert_types: u8 = 3,
     cert_context: [255]u8 = undefined,
     cert_context_len: u8 = 0,
     peer_schemes: [max_schemes]u16 = undefined,
@@ -309,16 +321,31 @@ pub const Conn = struct {
     group: ?suites.Group = null,
     alpn: ?[]u8 = null,
     servername: ?[]u8 = null,
+    /// What the handshake settled besides the version, the suite, and the
+    /// group: whether a HelloRetryRequest came first, whether TLS 1.2 used
+    /// the extended master secret, and the signature scheme of the peer.
+    retried: bool = false,
+    ems: bool = false,
+    peer_scheme: ?u16 = null,
 
     received_close: bool = false,
     /// Whether an alert in the clear is still taken, from the hello of a
     /// TLS 1.3 server to the first encrypted record of its client.
     plain_alerts: bool = false,
+    /// Set while the records of early data that a server refused may
+    /// arrive: they fail to open, or come before the keys of the second
+    /// ClientHello, and are skipped up to `max_early_skipped` bytes.
+    skip_early_data: bool = false,
+    early_skipped: usize = 0,
     sent_close: bool = false,
     sent_first_record: bool = false,
     empty_records: u8 = 0,
     warning_alerts: u8 = 0,
     key_updates: u8 = 0,
+    /// Set from the KeyUpdate this end sent in reply to a request until
+    /// application data follows it, so a run of requests gets one reply
+    /// (RFC 8446, section 4.6.3).
+    key_update_pending: bool = false,
 
     failure_buf: [200]u8 = undefined,
     failure_len: usize = 0,
@@ -582,19 +609,37 @@ pub const Conn = struct {
             // Mbed TLS does. OpenSSL takes such an alert until the first
             // encrypted record of the client, and so does this server.
             if (tls13 and ctype == ContentType.alert and c.plain_alerts) return c.handleAlert(body);
-            if (tls13 and ctype != ContentType.application_data)
-                return c.fail(.unexpected_message, "the peer sent a record in the clear after encryption began", .{});
+            // The header is part of the authenticated data in TLS 1.3, so a
+            // record whose outer type is not application_data fails to open.
             c.plain_alerts = false;
-            const opened = p.open(hdr, body) orelse
+            const opened = p.open(hdr, body) orelse {
+                if (c.skip_early_data) return c.skipEarly(len);
                 return c.fail(.bad_record_mac, "a record from the peer did not authenticate", .{});
+            };
+            c.skip_early_data = false;
+            // A peer that authenticates a wrong outer type with its keys
+            // still breaks the form of TLS 1.3.
+            if (tls13 and ctype != ContentType.application_data)
+                return c.fail(.decode_error, "the peer sent an encrypted record whose outer type is not application_data", .{});
             ctype = opened.ctype;
             data = opened.data;
-            if (data.len > max_plain) return c.fail(.record_overflow, "the peer sent a record that is too long", .{});
-            if (tls13 and ctype == 0) return c.fail(.unexpected_message, "the peer sent a record without a content type", .{});
+            // The inner plain text of TLS 1.3 may hold one byte of type past
+            // the limit, and its padding counts toward the limit.
+            const inner = if (tls13) body.len - suites.tag_len else data.len;
+            if (inner > @as(usize, max_plain) + @intFromBool(tls13))
+                return c.fail(.record_overflow, "the peer sent a record that is too long", .{});
+            if (tls13 and ctype == 0) return c.fail(.decrypt_error, "the peer sent a record without a content type", .{});
         } else if (ctype == ContentType.application_data) {
+            if (c.skip_early_data) return c.skipEarly(len);
             return c.fail(.unexpected_message, "the peer sent application data before the handshake finished", .{});
         }
 
+        // A record that carries bytes ends a run of empty records and
+        // warning alerts.
+        if (data.len > 0 and ctype != ContentType.alert) {
+            c.empty_records = 0;
+            c.warning_alerts = 0;
+        }
         switch (ctype) {
             ContentType.alert => return c.handleAlert(data),
             ContentType.handshake => {
@@ -608,9 +653,7 @@ pub const Conn = struct {
             ContentType.application_data => {
                 if (c.state != .open) return c.fail(.unexpected_message, "the peer sent application data before the handshake finished", .{});
                 if (data.len == 0) return c.countEmpty();
-                c.empty_records = 0;
                 c.key_updates = 0;
-                c.warning_alerts = 0;
                 c.app = data;
             },
             ContentType.change_cipher_spec => {
@@ -625,6 +668,11 @@ pub const Conn = struct {
         }
     }
 
+    fn skipEarly(c: *Conn, len: usize) Error!void {
+        c.early_skipped += len;
+        if (c.early_skipped > max_early_skipped) return c.fail(.unexpected_message, "the peer sent too much early data", .{});
+    }
+
     fn countEmpty(c: *Conn) Error!void {
         c.empty_records += 1;
         if (c.empty_records > max_empty_records) return c.fail(.unexpected_message, "the peer sent too many empty records", .{});
@@ -634,7 +682,8 @@ pub const Conn = struct {
         if (data.len != 2) return c.fail(.decode_error, "the peer sent a malformed alert", .{});
         const level = data[0];
         const a: Alert = @fromBackingInt(@intCast(data[1]));
-        if (a == .close_notify) {
+        if (level != 1 and level != 2) return c.fail(.illegal_parameter, "the peer sent an alert of an unknown level", .{});
+        if (level == 1 and a == .close_notify) {
             c.received_close = true;
             if (c.state == .handshake) {
                 c.noteFailure(null, "the peer closed the connection during the handshake", .{});
@@ -642,7 +691,11 @@ pub const Conn = struct {
             return error.Closed;
         }
         const tls13 = c.version == .tls13;
-        if (level == 1 and (!tls13 or a == .user_canceled)) {
+        // TLS 1.3 has no warning alerts apart from close_notify, and
+        // user_canceled, which some peers send as a warning.
+        if (level == 1 and tls13 and a != .user_canceled)
+            return c.fail(.decode_error, "the peer sent a warning alert in TLS 1.3", .{});
+        if (level == 1) {
             c.warning_alerts += 1;
             if (c.warning_alerts > max_warning_alerts) return c.fail(.unexpected_message, "the peer sent too many warning alerts", .{});
             return;
@@ -725,6 +778,9 @@ pub const Conn = struct {
                     c.version = hs.version;
                     c.suite = hs.suite;
                     c.group = hs.group;
+                    c.retried = hs.retried;
+                    c.ems = hs.ems;
+                    c.peer_scheme = hs.peer_scheme;
                     hs.deinit(c.gpa);
                     c.gpa.destroy(hs);
                     c.hs = null;
@@ -765,7 +821,10 @@ pub const Conn = struct {
                     c.read_secret = next;
                     try c.setReadProtection(suites.trafficProtection(c.suite.?, next[0..n]));
                     std.crypto.secureZero(u8, &next);
-                    if (requested) try c.sendKeyUpdate(false);
+                    if (requested and !c.key_update_pending) {
+                        try c.sendKeyUpdate(false);
+                        c.key_update_pending = true;
+                    }
                 },
                 HandshakeType.hello_request => {
                     if (tls13 or c.is_server or m.body.len != 0) return c.fail(.unexpected_message, "the peer sent an unexpected message", .{});
@@ -831,6 +890,7 @@ pub const Conn = struct {
         if (data.len == 0) return 0;
         if (c.version == .tls13) if (c.write_prot) |p| if (p.seq >= key_update_after) try c.sendKeyUpdate(false);
         try c.queueRecord(ContentType.application_data, data);
+        c.key_update_pending = false;
         c.pending_write = data.len;
         try c.flush();
         c.pending_write = 0;
@@ -848,15 +908,64 @@ pub const Conn = struct {
     }
 };
 
-/// Checks the form of a NewSessionTicket of TLS 1.3.
+/// Checks the form of a NewSessionTicket of TLS 1.3: a ticket that is
+/// not empty, extensions that each appear once, and an early_data
+/// extension of four bytes.
 fn checkTicket(c: *Conn, body: []const u8) Error!void {
     var r = wire.Reader.init(body);
     _ = r.int(u32) catch return c.decodeError();
     _ = r.int(u32) catch return c.decodeError();
     _ = r.prefixed(u8) catch return c.decodeError();
     _ = r.prefixedNonEmpty(u16) catch return c.decodeError();
-    _ = r.prefixed(u16) catch return c.decodeError();
+    var exts = r.prefixed(u16) catch return c.decodeError();
     r.expectEnd() catch return c.decodeError();
+    if (try duplicateExtension(c, exts.s)) return c.fail(.illegal_parameter, "the peer sent an extension twice", .{});
+    while (!exts.empty()) {
+        const id = exts.u16_() catch unreachable;
+        const e = (exts.prefixed(u16) catch unreachable).s;
+        switch (id) {
+            Ext.early_data => if (e.len != 4) return c.decodeError(),
+            Ext.ticket_flags => {
+                // A list of flags as a bit field, which must be minimal.
+                var b = wire.Reader.init(e);
+                const flags = b.prefixedNonEmpty(u8) catch return c.decodeError();
+                b.expectEnd() catch return c.decodeError();
+                if (flags.s[flags.s.len - 1] == 0) return c.fail(.illegal_parameter, "the peer sent ticket flags that are not minimal", .{});
+            },
+            else => {},
+        }
+    }
+}
+
+/// True when an extension appears twice in the extension block `data`,
+/// which must be well formed or the call fails with decode_error.
+pub fn duplicateExtension(c: *Conn, data: []const u8) Error!bool {
+    var r = wire.Reader.init(data);
+    var ids: [64]u16 = undefined;
+    var n: usize = 0;
+    while (!r.empty()) {
+        const id = r.u16_() catch return c.decodeError();
+        _ = r.prefixed(u16) catch return c.decodeError();
+        for (ids[0..n]) |seen| if (seen == id) return true;
+        if (n == ids.len) return c.decodeError();
+        ids[n] = id;
+        n += 1;
+    }
+    return false;
+}
+
+/// Checks the form of a certificate_authorities extension: a list of
+/// distinguished names that is not empty and holds no empty name.
+pub fn checkAuthorities(c: *Conn, data: []const u8) Error!void {
+    var r = wire.Reader.init(data);
+    var list = r.prefixedNonEmpty(u16) catch return c.decodeError();
+    r.expectEnd() catch return c.decodeError();
+    while (!list.empty()) _ = list.prefixedNonEmpty(u16) catch return c.decodeError();
+}
+
+/// Fails when handshake bytes follow the last message of a flight.
+pub fn endOfFlight(c: *Conn) Error!void {
+    if (!c.atMessageBoundary()) return c.fail(.unexpected_message, "the peer sent handshake data past the end of its flight", .{});
 }
 
 // ---------------------------------------------------------------------
@@ -897,14 +1006,15 @@ pub fn readCertificates(c: *Conn, hs: *Handshake, body: []const u8, tls13: bool)
     while (!list.empty()) {
         const der = (list.prefixedNonEmpty(u24) catch return c.decodeError()).s;
         if (tls13) {
-            // Extensions of a certificate, such as OCSP, are read past.
-            _ = list.prefixed(u16) catch return c.decodeError();
+            // This end asks for no OCSP response or timestamps, so each
+            // certificate comes without extensions.
+            const exts = list.prefixed(u16) catch return c.decodeError();
+            if (exts.s.len != 0) return c.fail(.unsupported_extension, "the peer sent an extension with a certificate", .{});
         }
-        if (hs.peer_certs.items.len >= 32) return c.fail(.bad_certificate, "the peer sent too many certificates", .{});
         const cert = x509.parse(der) catch |e| {
             if (hs.peer_certs.items.len == 0) {
                 c.verify_failure = if (e == error.UnsupportedCertificate) .unsupported else .malformed;
-                return c.fail(if (e == error.UnsupportedCertificate) .unsupported_certificate else .bad_certificate, "certificate verification failed: {s}", .{c.verify_failure.?.text()});
+                return c.fail(if (e == error.UnsupportedCertificate) .unsupported_certificate else .decode_error, "certificate verification failed: {s}", .{c.verify_failure.?.text()});
             }
             // An extra certificate that does not parse cannot help build a
             // path and is left out, as a store that holds it would too.
@@ -918,6 +1028,13 @@ pub fn readCertificates(c: *Conn, hs: *Handshake, body: []const u8, tls13: bool)
 /// handshake when it does not verify.
 pub fn verifyPeer(c: *Conn, hs: *Handshake) Error!void {
     if (hs.peer_certs.items.len == 0) return c.fail(.bad_certificate, "the peer sent no certificate", .{});
+    // The key of a server signs the handshake, so a key usage extension
+    // on its leaf must allow signatures, whether or not the chain is
+    // verified.
+    if (!c.is_server) if (hs.peer_certs.items[0].key_usage) |ku| if (ku & x509.KeyUsage.digital_signature == 0) {
+        c.verify_failure = .key_usage;
+        return c.fail(.bad_certificate, "certificate verification failed: {s}", .{x509.Failure.key_usage.text()});
+    };
     if (!c.cfg.verify) return;
     const store = c.cfg.ca orelse {
         c.verify_failure = .untrusted;
@@ -981,7 +1098,7 @@ pub fn checkFinished13(c: *Conn, hs: *Handshake, body: []const u8, base_secret: 
     var th: [suites.max_hash]u8 = undefined;
     var expect: [suites.max_hash]u8 = undefined;
     const want = suites.finishedVerify(hs.hash(), base_secret, hs.transcriptHash(&th), &expect);
-    if (body.len != want.len) return c.decodeError();
+    if (body.len != want.len) return c.fail(.decrypt_error, "the Finished message of the peer is wrong", .{});
     if (!std.crypto.timing_safe.eql([suites.max_hash]u8, padHash(body), padHash(want)))
         return c.fail(.decrypt_error, "the Finished message of the peer is wrong", .{});
 }
@@ -1002,7 +1119,7 @@ pub fn finished12(hs: *const Handshake, client_side: bool, out: *[12]u8) void {
 pub fn checkFinished12(c: *Conn, hs: *Handshake, body: []const u8, client_side: bool) Error!void {
     var want: [12]u8 = undefined;
     finished12(hs, client_side, &want);
-    if (body.len != 12) return c.decodeError();
+    if (body.len != 12) return c.fail(.decrypt_error, "the Finished message of the peer is wrong", .{});
     if (!std.crypto.timing_safe.eql([12]u8, body[0..12].*, want))
         return c.fail(.decrypt_error, "the Finished message of the peer is wrong", .{});
 }

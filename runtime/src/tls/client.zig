@@ -1,8 +1,8 @@
 //! The client side of the handshake, after `ssl/handshake_client.cc` and
 //! `ssl/tls13_client.cc` of BoringSSL. The client offers TLS 1.3 and 1.2,
-//! sends key shares for the hybrid X25519MLKEM768 and for X25519, and
-//! runs in the compatibility mode for middleboxes of RFC 8446, appendix
-//! D.4. Each step returns `.read` when it needs a message that has not
+//! sends key shares for the hybrid X25519MLKEM768 and for X25519 by
+//! default, and runs in the compatibility mode for middleboxes of RFC
+//! 8446, appendix D.4. Each step returns `.read` when it needs a message that has not
 //! arrived, and the driver in `conn.zig` reads and calls it again.
 
 const std = @import("std");
@@ -95,16 +95,17 @@ fn start(c: *Conn, hs: *Handshake) Error!Step {
     rng.bytes(&g);
     for (&hs.grease, g) |*v, r| v.* = greaseValue(r);
     if (hs.grease[3] == hs.grease[2]) hs.grease[3] ^= 0x1010;
-    if (offers13(c)) {
-        // Shares for the first two groups: the hybrid and X25519 by
-        // default, as Chrome sends them.
-        var n: usize = 0;
-        for (c.cfg.groups) |grp| {
-            if (n == 2) break;
-            makeShare(c, hs, n, grp);
-            n += 1;
-        }
-    }
+    if (offers13(c)) if (c.cfg.groups.len > 0) {
+        // A share for the first group, and a second one that hedges it
+        // across the post-quantum divide, as BoringSSL chooses: the first
+        // classic group after a hybrid, or else the first hybrid.
+        const first = c.cfg.groups[0];
+        makeShare(c, hs, 0, first);
+        for (c.cfg.groups[1..]) |grp| if (grp.classic() != first.classic()) {
+            makeShare(c, hs, 1, grp);
+            break;
+        };
+    };
     try sendClientHello(c, hs);
     return goto(hs, .read_server_hello);
 }
@@ -197,6 +198,7 @@ fn sendClientHello(c: *Conn, hs: *Handshake) Error!void {
     {
         const e = try ext(&w, Ext.signature_algorithms);
         const list = try w.open(u16);
+        if (cfg.grease) try w.int(u16, hs.grease[5]);
         for (suites.verify_schemes) |s| try w.int(u16, @backingInt(s));
         try close(c, &w, list);
         try close(c, &w, e);
@@ -204,7 +206,9 @@ fn sendClientHello(c: *Conn, hs: *Handshake) Error!void {
     if (offers13(c)) {
         const e = try ext(&w, Ext.key_share);
         const list = try w.open(u16);
-        if (cfg.grease and !hs.retried) {
+        // The share of GREASE stays in a second ClientHello unless the
+        // HelloRetryRequest named a group.
+        if (cfg.grease and !hs.retry_group) {
             try w.int(u16, hs.grease[1]);
             try w.put(&.{ 0, 1, 0 });
         }
@@ -262,21 +266,17 @@ const Allowed = struct {
     point_formats: bool = false,
     server_name: bool = false,
     supported_groups: bool = false,
+    /// The alert for an extension that appears twice.
+    duplicate: conn.Alert = .decode_error,
 };
 
 fn readExtensions(c: *Conn, hs: *Handshake, data: []const u8, allowed: Allowed) Error!Extensions {
     var out: Extensions = .{};
+    if (try conn.duplicateExtension(c, data)) return c.fail(allowed.duplicate, "the server sent an extension twice", .{});
     var r = Reader.init(data);
-    var seen_ids: [32]u16 = undefined;
-    var nseen: usize = 0;
     while (!r.empty()) {
         const id = r.u16_() catch return c.decodeError();
         const body = (r.prefixed(u16) catch return c.decodeError()).s;
-        for (seen_ids[0..nseen]) |s| if (s == id) return c.fail(.decode_error, "the server sent an extension twice", .{});
-        if (nseen < seen_ids.len) {
-            seen_ids[nseen] = id;
-            nseen += 1;
-        }
         var b = Reader.init(body);
         switch (id) {
             Ext.supported_versions => {
@@ -352,8 +352,8 @@ fn readServerHello(c: *Conn, hs: *Handshake) Error!Step {
         break :blk e.s;
     };
     if (sid.len > 32) return c.decodeError();
-    if (comp != 0) return c.fail(.illegal_parameter, "the server chose a compression method", .{});
     const is_retry = std.mem.eql(u8, &random, &conn.hello_retry_random);
+    if (comp != 0) return c.fail(if (is_retry) .decode_error else .illegal_parameter, "the server chose a compression method", .{});
 
     // The version: supported_versions in TLS 1.3, the legacy field below.
     var probe = Reader.init(ext_data);
@@ -369,7 +369,8 @@ fn readServerHello(c: *Conn, hs: *Handshake) Error!Step {
         break :blk .tls13;
     } else blk: {
         if (legacy != 0x0303 or !offers12(c) or is_retry) {
-            if (legacy < 0x0303) return c.fail(.protocol_version, "the server does not support TLS 1.2 or later", .{});
+            if (legacy < 0x0303 or (legacy == 0x0303 and !offers12(c) and !is_retry))
+                return c.fail(.protocol_version, "the server does not support the versions the client offers", .{});
             return c.fail(.illegal_parameter, "the server chose a version the client did not offer", .{});
         }
         break :blk .tls12;
@@ -387,7 +388,7 @@ fn readServerHello(c: *Conn, hs: *Handshake) Error!Step {
         if (!std.mem.eql(u8, sid, hs.session_id[0..hs.session_id_len]))
             return c.fail(.illegal_parameter, "the server did not echo the session ID", .{});
     } else {
-        if (offers13(c) and std.mem.eql(u8, random[24..32], conn.downgrade_tls12))
+        if (offers13(c) and (std.mem.eql(u8, random[24..32], conn.downgrade_tls12) or std.mem.eql(u8, random[24..32], conn.downgrade_jdk11)))
             return c.fail(.illegal_parameter, "the server signals a downgrade from TLS 1.3", .{});
         if (sid.len > 0 and std.mem.eql(u8, sid, hs.session_id[0..hs.session_id_len]))
             return c.fail(.illegal_parameter, "the server resumed a session the client did not offer", .{});
@@ -399,7 +400,7 @@ fn readServerHello(c: *Conn, hs: *Handshake) Error!Step {
 
     hs.server_random = random;
     if (version == .tls13) {
-        const e = try readExtensions(c, hs, ext_data, .{ .supported_versions = true, .key_share = true });
+        const e = try readExtensions(c, hs, ext_data, .{ .supported_versions = true, .key_share = true, .duplicate = .illegal_parameter });
         const ks = e.key_share orelse return c.fail(.missing_extension, "the server sent no key share", .{});
         var kr = Reader.init(ks);
         const grp_v = kr.u16_() catch return c.decodeError();
@@ -428,7 +429,7 @@ fn readServerHello(c: *Conn, hs: *Handshake) Error!Step {
         return goto(hs, .read_encrypted_extensions);
     }
 
-    const e = try readExtensions(c, hs, ext_data, .{ .alpn = true, .ems = true, .reneg = true, .point_formats = true, .server_name = true });
+    const e = try readExtensions(c, hs, ext_data, .{ .alpn = true, .ems = true, .reneg = true, .point_formats = true, .server_name = true, .supported_groups = true });
     if (e.reneg) |ri| if (ri.len != 0) return c.fail(.handshake_failure, "the server sent a renegotiation binding for a new connection", .{});
     if (e.point_formats) |pf| if (std.mem.indexOfScalar(u8, pf, 0) == null)
         return c.fail(.illegal_parameter, "the server does not accept uncompressed points", .{});
@@ -451,7 +452,7 @@ fn setAlpn(c: *Conn, chosen: ?[]const u8) Error!void {
 }
 
 fn helloRetry(c: *Conn, hs: *Handshake, m: conn.Message, ext_data: []const u8) Error!Step {
-    const e = try readExtensions(c, hs, ext_data, .{ .supported_versions = true, .key_share = true, .cookie = true });
+    const e = try readExtensions(c, hs, ext_data, .{ .supported_versions = true, .key_share = true, .cookie = true, .duplicate = .illegal_parameter });
     if (e.key_share == null and e.cookie == null)
         return c.fail(.illegal_parameter, "the HelloRetryRequest of the server changes nothing", .{});
     if (e.key_share) |ks| {
@@ -468,10 +469,12 @@ fn helloRetry(c: *Conn, hs: *Handshake, m: conn.Message, ext_data: []const u8) E
         };
         hs.share_groups = .{ null, null };
         makeShare(c, hs, 0, grp);
+        hs.retry_group = true;
     }
     if (e.cookie) |ck| hs.cookie = try c.gpa.dupe(u8, ck);
     try hs.transcript.restartAfterRetry(c.gpa, hs.hash());
     try c.consume(hs, m);
+    try conn.endOfFlight(c);
     hs.retried = true;
     try sendCompatCcs(c, hs);
     try sendClientHello(c, hs);
@@ -508,15 +511,21 @@ fn readCertificateRequest13(c: *Conn, hs: *Handshake) Error!Step {
     const ctx = r.prefixed(u8) catch return c.decodeError();
     var exts = r.prefixed(u16) catch return c.decodeError();
     r.expectEnd() catch return c.decodeError();
-    @memcpy(hs.cert_context[0..ctx.s.len], ctx.s);
-    hs.cert_context_len = @intCast(ctx.s.len);
+    // A request during the handshake carries no context.
+    if (ctx.s.len != 0) return c.decodeError();
+    hs.cert_context_len = 0;
+    if (try conn.duplicateExtension(c, exts.s)) return c.fail(.decode_error, "the server sent an extension twice", .{});
     var have_schemes = false;
     while (!exts.empty()) {
         const id = exts.u16_() catch return c.decodeError();
         const body = (exts.prefixed(u16) catch return c.decodeError()).s;
-        if (id == Ext.signature_algorithms) {
-            try conn.readSchemes(c, hs, body);
-            have_schemes = true;
+        switch (id) {
+            Ext.signature_algorithms => {
+                try conn.readSchemes(c, hs, body);
+                have_schemes = true;
+            },
+            Ext.certificate_authorities => try conn.checkAuthorities(c, body),
+            else => {},
         }
     }
     if (!have_schemes) return c.fail(.missing_extension, "the certificate request of the server lists no signature schemes", .{});
@@ -544,6 +553,7 @@ fn readCertificateVerify13(c: *Conn, hs: *Handshake) Error!Step {
     const key = hs.peer_certs.items[0].key;
     const scheme = conn.acceptableScheme(scheme_v, key, .tls13) orelse
         return c.fail(.illegal_parameter, "the server signed with a scheme the client did not offer", .{});
+    hs.peer_scheme = scheme_v;
     var th: [suites.max_hash]u8 = undefined;
     var content: [64 + 34 + suites.max_hash]u8 = undefined;
     const msg = conn.certificateVerifyContent(true, hs.transcriptHash(&th), &content);
@@ -591,6 +601,7 @@ fn sendCertificate13(c: *Conn, hs: *Handshake) Error!void {
             break;
         }
     }
+    if (id == null and c.cfg.identities.items.len > 0) return noIdentityFits(c);
     var w = wire.Writer.init(c.gpa);
     defer w.deinit();
     const m = try conn.beginMessage(&w, HT.certificate);
@@ -606,6 +617,13 @@ fn sendCertificate13(c: *Conn, hs: *Handshake) Error!void {
     try c.sendMessage(hs, w.items());
     const ident = id orelse return;
     try sendCertificateVerify13(c, hs, ident, scheme.?, false);
+}
+
+/// Fails the handshake when the client holds certificates and none fits
+/// the request of the server, as BoringSSL does, so that a client that
+/// means to authenticate never goes on without it.
+fn noIdentityFits(c: *Conn) Error {
+    return c.fail(.handshake_failure, "no certificate of the client fits the request of the server", .{});
 }
 
 pub fn sendCertificateVerify13(c: *Conn, hs: *Handshake, id: *const config.Identity, scheme: suites.Scheme, server_side: bool) Error!void {
@@ -638,6 +656,15 @@ fn readCertificate12(c: *Conn, hs: *Handshake) Error!Step {
         .any => true,
     };
     if (!fits) return c.fail(.illegal_parameter, "the certificate of the server does not fit its cipher suite", .{});
+    // TLS 1.2 ties the curve of an ECDSA key to the groups the client
+    // offers (RFC 8422, section 5.1).
+    const curve: ?suites.Group = switch (kt) {
+        .p256 => .secp256r1,
+        .p384 => .secp384r1,
+        else => null,
+    };
+    if (curve) |g| if (std.mem.indexOfScalar(suites.Group, c.cfg.groups, g) == null)
+        return c.fail(.illegal_parameter, "the certificate of the server has a curve the client did not offer", .{});
     try c.consume(hs, m);
     return goto(hs, .read_server_key_exchange);
 }
@@ -660,6 +687,7 @@ fn readServerKeyExchange(c: *Conn, hs: *Handshake) Error!Step {
     const key = hs.peer_certs.items[0].key;
     const scheme = conn.acceptableScheme(scheme_v, key, .tls12) orelse
         return c.fail(.illegal_parameter, "the server signed with a scheme the client did not offer", .{});
+    hs.peer_scheme = scheme_v;
     var signed: std.ArrayList(u8) = .empty;
     defer signed.deinit(c.gpa);
     try signed.appendSlice(c.gpa, &hs.client_random);
@@ -691,7 +719,13 @@ fn readCertificateRequest12(c: *Conn, hs: *Handshake) Error!Step {
     const m = (try c.peekMessage()) orelse return .read;
     if (m.typ != HT.certificate_request) return goto(hs, .read_server_hello_done);
     var r = Reader.init(m.body);
-    _ = r.prefixedNonEmpty(u8) catch return c.decodeError();
+    const types = (r.prefixedNonEmpty(u8) catch return c.decodeError()).s;
+    hs.cert_types = 0;
+    for (types) |t| switch (t) {
+        1 => hs.cert_types |= 1,
+        64 => hs.cert_types |= 2,
+        else => {},
+    };
     const schemes = r.bytes(r.len()) catch unreachable;
     var sr = Reader.init(schemes);
     const list = sr.prefixedNonEmpty(u16) catch return c.decodeError();
@@ -711,18 +745,22 @@ fn readServerHelloDone(c: *Conn, hs: *Handshake) Error!Step {
     if (m.typ != HT.server_hello_done) return c.fail(.unexpected_message, "the server sent an unexpected message", .{});
     if (m.body.len != 0) return c.decodeError();
     try c.consume(hs, m);
+    try conn.endOfFlight(c);
 
     // The certificate of the client, when the server asked for one.
     var id: ?*config.Identity = null;
     var scheme: ?suites.Scheme = null;
     if (hs.cert_requested) {
         for (c.cfg.identities.items) |cand| {
+            const type_bit: u8 = if (cand.keyType() == .rsa) 1 else 2;
+            if (hs.cert_types & type_bit == 0) continue;
             if (config.pickScheme(cand, hs.peerSchemes(), .tls12)) |s| {
                 id = cand;
                 scheme = s;
                 break;
             }
         }
+        if (id == null and c.cfg.identities.items.len > 0) return noIdentityFits(c);
         var w = wire.Writer.init(c.gpa);
         defer w.deinit();
         const cm = try conn.beginMessage(&w, HT.certificate);
@@ -793,5 +831,6 @@ fn readFinished12(c: *Conn, hs: *Handshake) Error!Step {
     if (m.typ != HT.finished) return c.fail(.unexpected_message, "the server sent an unexpected message", .{});
     try conn.checkFinished12(c, hs, m.body, false);
     try c.consume(hs, m);
+    try conn.endOfFlight(c);
     return .done;
 }

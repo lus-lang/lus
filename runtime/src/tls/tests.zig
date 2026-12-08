@@ -483,3 +483,99 @@ test "a key that does not match its certificate is refused" {
     try std.testing.expectError(error.BadCertificate, cfg.addIdentity("junk", a.key.items, null));
     try std.testing.expectError(error.BadKey, cfg.addIdentity(a.cert.items, "junk", null));
 }
+
+test "a run of KeyUpdate requests gets one reply" {
+    var f = try Fixture.init(.p256);
+    defer f.deinit();
+    var p: Pair = undefined;
+    try p.init(gpa, f.client, f.server, "localhost");
+    defer p.deinit();
+    try p.handshake();
+    for (0..5) |_| try p.client.sendKeyUpdate(true);
+    _ = try p.client.write("after updates");
+    const before = p.s2c.data.items.len;
+    var buf: [64]u8 = undefined;
+    const n = try p.server.read(&buf);
+    try std.testing.expectEqualStrings("after updates", buf[0..n]);
+    try p.server.flush();
+    // One record: its header, the KeyUpdate message, its type, and a tag.
+    try std.testing.expectEqual(5 + 5 + 1 + suites.tag_len, p.s2c.data.items.len - before);
+    _ = try p.server.write("reply");
+    const k = try p.client.read(&buf);
+    try std.testing.expectEqualStrings("reply", buf[0..k]);
+}
+
+/// Sends the alert of `level` from the client after the handshake and
+/// returns the alert the server answers with.
+fn alertReply(level: u8) !?conn.Alert {
+    var f = try Fixture.init(.p256);
+    defer f.deinit();
+    var p: Pair = undefined;
+    try p.init(gpa, f.client, f.server, "localhost");
+    defer p.deinit();
+    try p.handshake();
+    try p.client.queueAlert(level, .handshake_failure);
+    try p.client.flush();
+    var buf: [16]u8 = undefined;
+    try std.testing.expectError(error.Protocol, p.server.read(&buf));
+    try std.testing.expectError(error.Protocol, p.client.read(&buf));
+    return p.client.peer_alert;
+}
+
+test "TLS 1.3 refuses warning alerts and alerts of unknown level" {
+    try std.testing.expectEqual(conn.Alert.decode_error, (try alertReply(1)).?);
+    try std.testing.expectEqual(conn.Alert.illegal_parameter, (try alertReply(3)).?);
+}
+
+test "32 empty records in a row pass and the 33rd fails" {
+    var f = try Fixture.init(.p256);
+    defer f.deinit();
+    for ([_]usize{ 32, 33 }) |count| {
+        var p: Pair = undefined;
+        try p.init(gpa, f.client, f.server, "localhost");
+        defer p.deinit();
+        try p.handshake();
+        for (0..count) |_| try p.client.queueRecord(conn.ContentType.application_data, "");
+        _ = try p.client.write("x");
+        var buf: [16]u8 = undefined;
+        if (count == 32) {
+            const n = try p.server.read(&buf);
+            try std.testing.expectEqualStrings("x", buf[0..n]);
+        } else {
+            try std.testing.expectError(error.Protocol, p.server.read(&buf));
+            try std.testing.expectEqualStrings("the peer sent too many empty records", p.server.failureText());
+        }
+    }
+}
+
+/// Sends a NewSessionTicket with `body` from the server after the
+/// handshake and returns the alert the client answers with.
+fn ticketReply(body: []const u8) !?conn.Alert {
+    var f = try Fixture.init(.p256);
+    defer f.deinit();
+    var p: Pair = undefined;
+    try p.init(gpa, f.client, f.server, "localhost");
+    defer p.deinit();
+    try p.handshake();
+    var msg: [64]u8 = undefined;
+    msg[0] = conn.HandshakeType.new_session_ticket;
+    std.mem.writeInt(u24, msg[1..4], @intCast(body.len), .big);
+    @memcpy(msg[4..][0..body.len], body);
+    try p.server.queueRecord(conn.ContentType.handshake, msg[0 .. 4 + body.len]);
+    try p.server.flush();
+    var buf: [16]u8 = undefined;
+    try std.testing.expectError(error.Protocol, p.client.read(&buf));
+    try std.testing.expectError(error.Protocol, p.server.read(&buf));
+    return p.server.peer_alert;
+}
+
+test "a malformed NewSessionTicket fails the client" {
+    const head = "\x00\x00\x0e\x10" ++ "\x01\x02\x03\x04" ++ "\x00";
+    // An empty ticket.
+    try std.testing.expectEqual(conn.Alert.decode_error, (try ticketReply(head ++ "\x00\x00" ++ "\x00\x00")).?);
+    // early_data twice.
+    const twice = "\x00\x10" ++ "\x00\x2a\x00\x04\x00\x00\x40\x00" ++ "\x00\x2a\x00\x04\x00\x00\x40\x00";
+    try std.testing.expectEqual(conn.Alert.illegal_parameter, (try ticketReply(head ++ "\x00\x01\x07" ++ twice)).?);
+    // early_data of the wrong length.
+    try std.testing.expectEqual(conn.Alert.decode_error, (try ticketReply(head ++ "\x00\x01\x07" ++ "\x00\x06\x00\x2a\x00\x02\x00\x00")).?);
+}

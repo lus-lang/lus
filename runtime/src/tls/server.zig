@@ -72,6 +72,10 @@ const Hello = struct {
     key_shares: ?[]const u8 = null,
     ems: bool = false,
     reneg: bool = false,
+    early_data: bool = false,
+    /// True when the compression methods are exactly the null method, as
+    /// TLS 1.3 requires.
+    null_compression_only: bool = false,
 };
 
 fn parseHello(c: *Conn, body: []const u8) Error!Hello {
@@ -85,19 +89,14 @@ fn parseHello(c: *Conn, body: []const u8) Error!Hello {
     if (h.session_id.len > 32 or h.suites.len % 2 != 0) return c.decodeError();
     const comps = (r.prefixedNonEmpty(u8) catch return c.decodeError()).s;
     if (std.mem.indexOfScalar(u8, comps, 0) == null) return c.fail(.illegal_parameter, "the client offers no null compression", .{});
+    h.null_compression_only = comps.len == 1;
     if (r.empty()) return h;
     var exts = r.prefixed(u16) catch return c.decodeError();
     r.expectEnd() catch return c.decodeError();
-    var seen: [64]u16 = undefined;
-    var nseen: usize = 0;
+    if (try conn.duplicateExtension(c, exts.s)) return c.fail(.decode_error, "the client sent an extension twice", .{});
     while (!exts.empty()) {
         const id = exts.u16_() catch return c.decodeError();
         const data = (exts.prefixed(u16) catch return c.decodeError()).s;
-        for (seen[0..nseen]) |s| if (s == id) return c.fail(.decode_error, "the client sent an extension twice", .{});
-        if (nseen < seen.len) {
-            seen[nseen] = id;
-            nseen += 1;
-        }
         var b = Reader.init(data);
         switch (id) {
             Ext.server_name => {
@@ -146,9 +145,15 @@ fn parseHello(c: *Conn, body: []const u8) Error!Hello {
                 const list = b.prefixed(u16) catch return c.decodeError();
                 b.expectEnd() catch return c.decodeError();
                 var check = list;
+                var groups: [16]u16 = undefined;
+                var ngroups: usize = 0;
                 while (!check.empty()) {
-                    _ = check.u16_() catch return c.decodeError();
+                    const g = check.u16_() catch return c.decodeError();
                     _ = check.prefixedNonEmpty(u16) catch return c.decodeError();
+                    for (groups[0..ngroups]) |prev| if (prev == g) return c.fail(.illegal_parameter, "the client sent two shares for one group", .{});
+                    if (ngroups == groups.len) return c.fail(.illegal_parameter, "the client sent too many key shares", .{});
+                    groups[ngroups] = g;
+                    ngroups += 1;
                 }
                 h.key_shares = list.s;
             },
@@ -161,6 +166,11 @@ fn parseHello(c: *Conn, body: []const u8) Error!Hello {
                 b.expectEnd() catch return c.decodeError();
                 if (ri.len() != 0) return c.fail(.handshake_failure, "the client sent a renegotiation binding for a new connection", .{});
                 h.reneg = true;
+            },
+            Ext.certificate_authorities => try conn.checkAuthorities(c, data),
+            Ext.early_data => {
+                b.expectEnd() catch return c.decodeError();
+                h.early_data = true;
             },
             Ext.pre_shared_key => {
                 // A PSK offer comes last (RFC 8446, section 4.2.11). This
@@ -276,6 +286,10 @@ fn readClientHello(c: *Conn, hs: *Handshake) Error!Step {
 
 fn hello13(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello) Error!Step {
     const cfg = c.cfg;
+    if (!h.null_compression_only) return c.fail(.illegal_parameter, "the client offers compression methods in TLS 1.3", .{});
+    // This server takes no early data, so the records of a client that
+    // sends some anyway are skipped (RFC 8446, section 4.2.10).
+    if (h.early_data and !hs.retried) c.skip_early_data = true;
     const suite = if (hs.retried) blk: {
         if (!hasU16(h.suites, @backingInt(hs.suite.?))) return c.fail(.illegal_parameter, "the client changed its cipher suites after HelloRetryRequest", .{});
         break :blk hs.suite.?;
@@ -342,7 +356,9 @@ fn hello13(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello) Error!Step {
         try c.sendMessage(hs, w.items());
     }
     c.version = .tls13;
-    if (h.session_id.len > 0 and !hs.ccs_sent) {
+    // The ChangeCipherSpec of the compatibility mode goes out whatever
+    // session ID the client sent, as BoringSSL sends it.
+    if (!hs.ccs_sent) {
         hs.ccs_sent = true;
         try c.queueRecord(conn.ContentType.change_cipher_spec, &.{1});
     }
@@ -406,6 +422,7 @@ fn hello13(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello) Error!Step {
 fn sendHelloRetry(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello, grp: suites.Group) Error!Step {
     hs.group = grp;
     try c.consume(hs, m);
+    try conn.endOfFlight(c);
     try hs.transcript.restartAfterRetry(c.gpa, hs.suite.?.hash());
     var w = wire.Writer.init(c.gpa);
     defer w.deinit();
@@ -425,10 +442,8 @@ fn sendHelloRetry(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello, grp: suit
     try close(c, &w, exts);
     try conn.finishMessage(c, &w, sm);
     try c.sendMessage(hs, w.items());
-    if (h.session_id.len > 0) {
-        hs.ccs_sent = true;
-        try c.queueRecord(conn.ContentType.change_cipher_spec, &.{1});
-    }
+    hs.ccs_sent = true;
+    try c.queueRecord(conn.ContentType.change_cipher_spec, &.{1});
     hs.retried = true;
     // The second ClientHello comes in the clear, like the first, but the
     // version is now known.
@@ -459,14 +474,23 @@ fn hello12(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello) Error!Step {
     hs.version = .tls12;
     if (h.point_formats) |pf| if (std.mem.indexOfScalar(u8, pf, 0) == null)
         return c.fail(.illegal_parameter, "the client does not accept uncompressed points", .{});
+    // Every suite of this server is ECDHE, which a client without
+    // supported groups does not offer, as BoringSSL reads it.
+    const groups = h.groups orelse return c.fail(.handshake_failure, "no cipher suite in common with the client", .{});
+    // The curve of an ECDSA certificate must be a group of the client
+    // (RFC 8422, section 5.1).
+    const curve: ?suites.Group = switch (id.keyType()) {
+        .p256 => .secp256r1,
+        .p384 => .secp384r1,
+        else => null,
+    };
+    if (curve) |g| if (!hasU16(groups, @backingInt(g)))
+        return c.fail(.handshake_failure, "the certificate of the server has a curve the client does not support", .{});
     // The group: the first classic group of the server that the client
-    // supports. A client that names none supports P-256 (RFC 8422).
+    // supports.
     var grp: ?suites.Group = null;
     for (cfg.groups) |g| {
-        if (!g.classic()) continue;
-        if (h.groups) |list| {
-            if (!hasU16(list, @backingInt(g))) continue;
-        } else if (g != .secp256r1) continue;
+        if (!g.classic() or !hasU16(groups, @backingInt(g))) continue;
         grp = g;
         break;
     }
@@ -474,6 +498,7 @@ fn hello12(c: *Conn, hs: *Handshake, m: conn.Message, h: Hello) Error!Step {
     hs.ems = h.ems;
     hs.client_random = h.random;
     try c.consume(hs, m);
+    try conn.endOfFlight(c);
     hs.transcript.keep_raw = false;
 
     cfg.rng().bytes(&hs.server_random);
@@ -589,6 +614,7 @@ fn readFinished12(c: *Conn, hs: *Handshake) Error!Step {
     if (m.typ != HT.finished) return c.fail(.unexpected_message, "the client sent an unexpected message", .{});
     try conn.checkFinished12(c, hs, m.body, true);
     try c.consume(hs, m);
+    try conn.endOfFlight(c);
     try c.queueRecord(conn.ContentType.change_cipher_spec, &.{1});
     c.setWriteProtection(hs.pending_read.?);
     hs.pending_read.?.wipe();
