@@ -931,6 +931,9 @@ fn tlsLibrary(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.C
     });
     addTlsSources(b, lib.root_module);
     darwinHeaders(b, lib.root_module, target);
+    // The X.509 parser of Mbed TLS reads IP addresses with inet_pton, which
+    // Windows keeps in Winsock.
+    if (target.result.os.tag == .windows) lib.root_module.linkSystemLibrary("ws2_32", .{});
     lib.link_function_sections = true;
     lib.link_data_sections = true;
     return lib;
