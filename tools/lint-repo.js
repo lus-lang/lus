@@ -17,7 +17,7 @@ const EXCLUDED = [
   /^legacy\//,
   /^packaging\/licenses\//,
   /(^|\/)pnpm-lock\.yaml$/,
-  /\.(png|jpg|jpeg|gif|ico|woff2?|ttf|otf|wasm|vsix|pdf)$/i,
+  /\.(png|jpg|jpeg|gif|ico|woff2?|ttf|otf|wasm|vsix|pdf|bin)$/i,
 ];
 
 const listed = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {cwd: ROOT, encoding: "utf8"})
