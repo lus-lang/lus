@@ -346,6 +346,7 @@ pub const Conn = struct {
     /// application data follows it, so a run of requests gets one reply
     /// (RFC 8446, section 4.6.3).
     key_update_pending: bool = false,
+    handshake_finished: bool = false,
 
     failure_buf: [200]u8 = undefined,
     failure_len: usize = 0,
@@ -400,8 +401,11 @@ pub const Conn = struct {
         c.transport = t;
     }
 
+    /// True once the handshake finished, also after a later failure, so a
+    /// failure of the traffic that follows never reads as one of the
+    /// handshake.
     pub fn handshakeDone(c: *const Conn) bool {
-        return c.state == .open;
+        return c.handshake_finished;
     }
 
     pub fn failureText(c: *const Conn) []const u8 {
@@ -785,6 +789,7 @@ pub const Conn = struct {
                     c.gpa.destroy(hs);
                     c.hs = null;
                     c.state = .open;
+                    c.handshake_finished = true;
                     // Post-handshake messages may have come with the last
                     // flight.
                     try c.postHandshake();
