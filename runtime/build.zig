@@ -40,8 +40,6 @@ pub fn build(b: *std.Build) void {
     lus_mod.addOptions("build_options", options);
     lus_mod.addImport("agent_docs", agentDocsModule(b));
     linkSystemLibraries(lus_mod, target);
-    if (features.archive) lus_mod.linkLibrary(compressionLibrary(b, target));
-    if (features.net) lus_mod.linkLibrary(tlsLibrary(b, target));
     if (features.sqlite) lus_mod.linkLibrary(sqliteLibrary(b, target));
 
     const exe = b.addExecutable(.{
@@ -93,8 +91,6 @@ pub fn build(b: *std.Build) void {
         rt_mod.addOptions("build_options", rt.resolve(b, target));
         rt_mod.addImport("agent_docs", agentDocsModule(b));
         linkSystemLibraries(rt_mod, target);
-        if (features.archive) rt_mod.linkLibrary(compressionLibrary(b, target));
-        if (features.net) rt_mod.linkLibrary(tlsLibrary(b, target));
         if (features.sqlite) rt_mod.linkLibrary(sqliteLibrary(b, target));
         const rt_exe = b.addExecutable(.{
             .name = "lus-runtime",
@@ -117,11 +113,7 @@ pub fn build(b: *std.Build) void {
         const lo_step = b.step("link-object", "Build the runtime as a relocatable object and its C libraries for the link object");
         lo_step.dependOn(&b.addInstallFile(lo_obj, "lib/lus-runtime.o").step);
         lo_step.dependOn(&b.addInstallFile(lo_full, "lib/lus.o").step);
-        const lo_compress = if (features.archive) compressionLibrary(b, target) else null;
         const lo_sqlite = if (features.sqlite) sqliteLibrary(b, target) else null;
-        const lo_tls = if (features.net) tlsLibrary(b, target) else null;
-        if (lo_compress) |l| lo_step.dependOn(&b.addInstallArtifact(l, .{}).step);
-        if (lo_tls) |l| lo_step.dependOn(&b.addInstallArtifact(l, .{}).step);
         if (lo_sqlite) |l| lo_step.dependOn(&b.addInstallArtifact(l, .{}).step);
         const os_tag = target.result.os.tag;
         if (os_tag == .linux or os_tag == .macos or os_tag == .ios or os_tag == .windows or os_tag == .freebsd) {
@@ -175,9 +167,7 @@ pub fn build(b: *std.Build) void {
                 const out = conv.addOutputFileArg(e[0]);
                 conv.addFileArg(e[1]);
                 if (os_tag == .linux) conv.addFileArg(zigc.getEmittedBin());
-                if (lo_compress) |l| conv.addArtifactArg(l);
                 if (lo_sqlite) |l| conv.addArtifactArg(l);
-                if (lo_tls) |l| conv.addArtifactArg(l);
                 lo_step.dependOn(&b.addInstallFile(out, b.pathJoin(&.{ "lib", e[0] })).step);
             }
         }
@@ -710,7 +700,7 @@ fn embedLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .link_libc = true,
         .pic = true,
     });
-    if (vendorModule(b, target, .{ .archive = features.archive, .sqlite = features.sqlite, .net = features.net })) |v| mod.addImport("vendor", v);
+    if (features.sqlite) mod.addImport("vendor", vendorModule(b, target));
     mod.addOptions("build_options", options);
     linkSystemLibraries(mod, target);
     return b.addLibrary(.{ .name = "lus", .linkage = linkage, .root_module = mod });
@@ -845,7 +835,7 @@ fn wasmModule(b: *std.Build, requested: Features, optimize: std.builtin.Optimize
         // builds keep it.
         .strip = optimize != .debug,
     });
-    if (vendorModule(b, target, .{ .archive = features.archive, .sqlite = features.sqlite })) |v| mod.addImport("vendor", v);
+    if (features.sqlite) mod.addImport("vendor", vendorModule(b, target));
     mod.addOptions("build_options", requested.resolve(b, target));
     mod.export_symbol_names = wasmExports(b);
     const exe = b.addExecutable(.{ .name = "lus", .root_module = mod });
@@ -890,6 +880,8 @@ fn darwinHeaders(b: *std.Build, mod: *std.Build.Module, target: std.Build.Resolv
     mod.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ std.fs.path.dirname(b.graph.zig_exe) orelse ".", "lib", "libc", "include", "any-darwin-any" }) });
 }
 
+/// Builds the vendored reference libraries of Zstandard and Brotli, which
+/// only the oracle tests of the native codecs (`test-codec`) link.
 fn compressionLibrary(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "lus_compress",
@@ -904,18 +896,14 @@ fn compressionLibrary(b: *std.Build, target: std.Build.ResolvedTarget) *std.Buil
     });
     addCompressionSources(b, lib.root_module);
     darwinHeaders(b, lib.root_module, target);
-    // A section for each function and datum lets the linker of `lus build
-    // --aot` keep only the codecs a program reaches.
-    lib.link_function_sections = true;
-    lib.link_data_sections = true;
     return lib;
 }
 
-/// Builds the vendored Mbed TLS and the C part of the TLS layer
-/// (`src/tls/shim.c`) for `network.tls`, HTTPS in `network.fetch`, and
-/// `network.serve` with TLS. `src/tls/lus_mbedtls_config.h` trims the
-/// default configuration of Mbed TLS. Every source compiles, and those of
-/// the parts the configuration leaves out compile to nothing.
+/// Builds the vendored Mbed TLS and its small C interface
+/// (`src/tls/shim.c`), which only the oracle test of the native TLS layer
+/// (`test-tls`) links. `src/tls/lus_mbedtls_config.h` trims the default
+/// configuration of Mbed TLS. Every source compiles, and those of the
+/// parts the configuration leaves out compile to nothing.
 fn tlsLibrary(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "lus_tls",
@@ -1222,19 +1210,16 @@ fn sqliteLibrary(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Ste
     return lib;
 }
 
-/// Every vendored C source in one optimized module. The embedding library
-/// imports it, so the C objects land inside `liblus.a` itself. Returns
-/// null when the build includes no vendored library.
-fn vendorModule(b: *std.Build, target: std.Build.ResolvedTarget, include: struct { archive: bool, sqlite: bool, net: bool = false }) ?*std.Build.Module {
-    if (!include.archive and !include.sqlite and !include.net) return null;
+/// The vendored SQLite in one optimized module. The embedding library and
+/// the WebAssembly build import it, so its objects land inside `liblus.a`
+/// and `lus.wasm` themselves.
+fn vendorModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
     const mod = b.createModule(.{
         .target = target,
         .optimize = .ReleaseFast,
         .link_libc = true,
         .pic = true,
     });
-    if (include.archive) addCompressionSources(b, mod);
-    if (include.sqlite) addSqliteSource(b, mod, target);
-    if (include.net) addTlsSources(b, mod);
+    addSqliteSource(b, mod, target);
     return mod;
 }

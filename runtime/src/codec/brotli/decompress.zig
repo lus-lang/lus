@@ -10,7 +10,9 @@
 const std = @import("std");
 const tables = @import("tables.zig");
 
-pub const Error = error{ Corrupt, OutputTooLarge, OutOfMemory };
+/// `Truncated` means the stream ends before its last meta-block, and
+/// `Corrupt` that its structure is invalid.
+pub const Error = error{ Corrupt, Truncated, OutputTooLarge, OutOfMemory };
 
 pub const Options = struct {
     /// Accept the large window extension, with windows of up to 1 GiB.
@@ -515,7 +517,7 @@ const Decoder = struct {
         const t = try d.readHuffmanCode(.{ .max = alphabet_size, .limit = alphabet_size });
         var i: usize = 0;
         while (i < size) {
-            if (br.overrun()) return error.Corrupt;
+            if (br.overrun()) return error.Truncated;
             const code = readSymbol(d.tree(t), br);
             if (code == 0) {
                 m[i] = 0;
@@ -538,7 +540,7 @@ const Decoder = struct {
         const trees = try d.gpa.alloc(u32, n);
         errdefer d.gpa.free(trees);
         for (trees) |*t| {
-            if (d.br.overrun()) return error.Corrupt;
+            if (d.br.overrun()) return error.Truncated;
             t.* = try d.readHuffmanCode(alphabet);
         }
         return trees;
@@ -597,7 +599,7 @@ const Decoder = struct {
     // Decodes one meta-block. Returns whether it was the last.
     fn metaBlock(d: *Decoder) Error!bool {
         const br = &d.br;
-        if (br.overrun()) return error.Corrupt;
+        if (br.overrun()) return error.Truncated;
         const is_last = br.read(1) == 1;
         if (is_last and br.read(1) == 1) return true;
         const nibbles_code = br.read(2);
@@ -614,7 +616,7 @@ const Decoder = struct {
             }
             if (nbytes != 0) len += 1;
             if (!br.alignByte()) return error.Corrupt;
-            if (br.overrun()) return error.Corrupt;
+            if (br.overrun()) return error.Truncated;
             const at = br.bytePos();
             if (len > br.src.len - at) return error.Corrupt;
             br.seekByte(at + len);
@@ -631,7 +633,7 @@ const Decoder = struct {
         if (!is_last) is_uncompressed = br.read(1) == 1;
         if (is_uncompressed) {
             if (!br.alignByte()) return error.Corrupt;
-            if (br.overrun()) return error.Corrupt;
+            if (br.overrun()) return error.Truncated;
             const at = br.bytePos();
             if (mlen > br.src.len - at) return error.Corrupt;
             try d.reserve(mlen);
@@ -819,7 +821,7 @@ const Decoder = struct {
                 const transform_idx = address >> shift;
                 d.dist_rb_idx +%= distance_context;
                 if (transform_idx >= num_transforms) return error.Corrupt;
-                const word = dictionary[dict_offsets[copy] + word_idx * copy ..][0..copy];
+                const word = dictionary[dict_offsets[copy] + @as(usize, @intCast(word_idx)) * copy ..][0..copy];
                 const len = transformWord(out[pos..], word, @intCast(transform_idx));
                 if (len == 0 and distance <= 120) return error.Corrupt;
                 if (@as(i64, @intCast(len)) > d.remaining) return error.Corrupt;
@@ -993,7 +995,7 @@ pub fn decompressAlloc(gpa: std.mem.Allocator, src: []const u8, max_size: usize,
         .max_backward = 0,
     };
     defer d.deinit();
-    if (src.len == 0) return error.Corrupt;
+    if (src.len == 0) return error.Truncated;
     // Most streams decode to a few times their size, so the output
     // usually needs no second allocation.
     d.out = try gpa.alloc(u8, @min(max_size, @max(src.len *| 4, 64 << 10)) + slack);
@@ -1004,7 +1006,7 @@ pub fn decompressAlloc(gpa: std.mem.Allocator, src: []const u8, max_size: usize,
         if (last) break;
     }
     if (!d.br.alignByte()) return error.Corrupt;
-    if (d.br.overrun()) return error.Corrupt;
+    if (d.br.overrun()) return error.Truncated;
     const result = try gpa.realloc(d.out, d.pos);
     d.out = &.{};
     return result;

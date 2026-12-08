@@ -6,8 +6,9 @@
 //! with `vector.tostring`.
 //!
 //! Gzip and deflate use `std.compress.flate`. Zstandard and Brotli use the
-//! upstream C libraries vendored through `build.zig.zon`. LZ4 is written
-//! here, since its block and frame formats are small.
+//! native codecs of `src/codec`, which `zig build test-codec` checks
+//! against the reference C libraries. LZ4 is written here, since its block
+//! and frame formats are small.
 
 const std = @import("std");
 const value = @import("../vm/value.zig");
@@ -21,6 +22,11 @@ const Error = state.Error;
 const Table = object.Table;
 const flate = std.compress.flate;
 const XxHash32 = std.hash.XxHash32;
+const zstd_compress = @import("../codec/zstd/compress.zig");
+const zstd_decompress = @import("../codec/zstd/decompress.zig");
+const zstd_params = @import("../codec/zstd/params.zig");
+const brotli_compress = @import("../codec/brotli/compress.zig");
+const brotli_decompress = @import("../codec/brotli/decompress.zig");
 
 /// Registers `vector.archive` on the `vector` library table.
 pub fn open(l: *Thread) Error!void {
@@ -88,13 +94,6 @@ fn maxOut(l: *Thread, i: u32) Error!usize {
 
 fn tooBig(l: *Thread, max: usize) Error {
     return l.raiseFmt("decompressed size exceeds limit ({d} bytes)", .{max});
-}
-
-/// The output chunk a streaming decompressor asks for, four times the
-/// input with a floor of 256 bytes, as in the reference runtime. The
-/// ceiling keeps one step from reserving far more than a bomb check allows.
-fn chunkSize(input_len: usize) usize {
-    return std.math.clamp(input_len *| 4, 256, 16 * 1024 * 1024);
 }
 
 // ---------------------------------------------------------------------
@@ -197,121 +196,61 @@ fn flateDecompress(l: *Thread, input: []const u8, container: flate.Container, na
 }
 
 // ---------------------------------------------------------------------
-// Zstandard (vendored libzstd)
+// Zstandard
 
-const ZstdInBuffer = extern struct { src: ?*const anyopaque, size: usize, pos: usize };
-const ZstdOutBuffer = extern struct { dst: ?*anyopaque, size: usize, pos: usize };
-const ZstdDCtx = opaque {};
-const ZstdCCtx = opaque {};
-
-extern fn ZSTD_compressBound(src_size: usize) usize;
-extern fn ZSTD_createCCtx() ?*ZstdCCtx;
-extern fn ZSTD_freeCCtx(cctx: *ZstdCCtx) usize;
-extern fn ZSTD_CCtx_setParameter(cctx: *ZstdCCtx, param: c_int, value: c_int) usize;
-extern fn ZSTD_compress2(cctx: *ZstdCCtx, dst: ?*anyopaque, cap: usize, src: ?*const anyopaque, n: usize) usize;
-extern fn ZSTD_isError(code: usize) c_uint;
-extern fn ZSTD_getErrorName(code: usize) [*:0]const u8;
-extern fn ZSTD_minCLevel() c_int;
-extern fn ZSTD_maxCLevel() c_int;
-extern fn ZSTD_getFrameContentSize(src: ?*const anyopaque, n: usize) c_ulonglong;
-extern fn ZSTD_decompress(dst: ?*anyopaque, cap: usize, src: ?*const anyopaque, n: usize) usize;
-extern fn ZSTD_createDCtx() ?*ZstdDCtx;
-extern fn ZSTD_freeDCtx(dctx: *ZstdDCtx) usize;
-extern fn ZSTD_decompressStream(dctx: *ZstdDCtx, out: *ZstdOutBuffer, in: *ZstdInBuffer) usize;
-extern fn ZSTD_DStreamOutSize() usize;
-
-// The parameters of `ZSTD_CCtx_setParameter`, from zstd.h.
-const zstd_c_compression_level: c_int = 100;
-const zstd_c_checksum_flag: c_int = 201;
-
-const zstd_content_size_unknown: c_ulonglong = std.math.maxInt(c_ulonglong);
-const zstd_content_size_error: c_ulonglong = std.math.maxInt(c_ulonglong) - 1;
+const zstd_magic: u32 = 0xFD2FB528;
+const zstd_skippable_magic: u32 = 0x184D2A50;
 
 fn zstdCompress(l: *Thread) Error!u32 {
     const input = try checkInput(l, 1);
-    const level = try aux.optInt(l, 2, 3);
-    if (level < ZSTD_minCLevel() or level > ZSTD_maxCLevel())
+    const level = try aux.optInt(l, 2, zstd_params.default_clevel);
+    if (level < zstd_params.min_clevel or level > zstd_params.max_clevel)
         return aux.argError(l, 2, "compression level out of range", .{});
     const gpa = l.g.gpa;
-    var list: std.ArrayList(u8) = .empty;
-    defer list.deinit(gpa);
-    const bound = ZSTD_compressBound(input.len);
-    list.ensureTotalCapacity(gpa, bound) catch return l.raiseMem();
     // Each frame carries a checksum of its content, so decompressing
     // damaged data raises an error.
-    const cctx = ZSTD_createCCtx() orelse return l.raiseMem();
-    defer _ = ZSTD_freeCCtx(cctx);
-    for ([_][2]c_int{ .{ zstd_c_compression_level, @intCast(level) }, .{ zstd_c_checksum_flag, 1 } }) |p| {
-        const r = ZSTD_CCtx_setParameter(cctx, p[0], p[1]);
-        if (ZSTD_isError(r) != 0) return l.raiseFmt("zstd compress failed: {s}", .{ZSTD_getErrorName(r)});
-    }
-    const n = ZSTD_compress2(cctx, list.items.ptr, bound, input.ptr, input.len);
-    if (ZSTD_isError(n) != 0) return l.raiseFmt("zstd compress failed: {s}", .{ZSTD_getErrorName(n)});
-    list.items.len = n;
+    const frame = zstd_compress.compressAlloc(gpa, input, .{ .level = @intCast(level), .checksum = true }) catch |e| switch (e) {
+        error.OutOfMemory => return l.raiseMem(),
+        else => return l.raiseFmt("zstd compress failed: {s}", .{@errorName(e)}),
+    };
+    var list: std.ArrayList(u8) = .fromOwnedSlice(frame);
+    defer list.deinit(gpa);
     return retBytes(l, &list);
 }
 
-/// The largest declared size that `zstdDecompress` reserves at once.
-const zstd_one_step: u64 = 1024 * 1024;
+/// The reason for a failed decompression, in the words of the reference
+/// library, so messages read the same as those of other Zstandard tools.
+fn zstdReason(e: zstd_decompress.Error) []const u8 {
+    return switch (e) {
+        error.Unsupported => "Unsupported frame parameter",
+        error.WindowTooLarge => "Frame requires too much memory for decoding",
+        error.DictionaryRequired => "Dictionary mismatch",
+        error.ChecksumMismatch => "Restored data doesn't match checksum",
+        else => "Data corruption detected",
+    };
+}
 
 fn zstdDecompress(l: *Thread) Error!u32 {
     const input = try checkInput(l, 1);
     const max = try maxOut(l, 2);
     const gpa = l.g.gpa;
-    var list: std.ArrayList(u8) = .empty;
+    // The input must start with a frame or a skippable frame.
+    const magic = if (input.len >= 4) std.mem.readInt(u32, input[0..4], .little) else 0;
+    if (magic != zstd_magic and magic & 0xFFFFFFF0 != zstd_skippable_magic)
+        return l.raiseFmt("zstd decompress: not valid zstd data", .{});
+    const data = zstd_decompress.decompressAlloc(gpa, input, max) catch |e| switch (e) {
+        error.OutOfMemory => return l.raiseMem(),
+        error.OutputTooLarge => return tooBig(l, max),
+        error.UnknownFrame => return l.raiseFmt("zstd decompress: not valid zstd data", .{}),
+        else => return l.raiseFmt("zstd decompress failed: {s}", .{zstdReason(e)}),
+    };
+    var list: std.ArrayList(u8) = .fromOwnedSlice(data);
     defer list.deinit(gpa);
-
-    const frame_size = ZSTD_getFrameContentSize(input.ptr, input.len);
-    if (frame_size == zstd_content_size_error) return l.raiseFmt("zstd decompress: not valid zstd data", .{});
-    // The declared size comes from the input, so check it against the cap.
-    if (frame_size != zstd_content_size_unknown and frame_size > max) return tooBig(l, max);
-    // A frame that declares a small size decompresses in one step into a
-    // buffer of that size. A larger declared size is only a claim of a
-    // few bytes of input, so the buffer of such a frame grows with the
-    // data that the frame holds.
-    if (frame_size != zstd_content_size_unknown and frame_size <= zstd_one_step) {
-        const size: usize = @intCast(frame_size);
-        list.ensureTotalCapacity(gpa, @max(size, 1)) catch return l.raiseMem();
-        const n = ZSTD_decompress(list.items.ptr, size, input.ptr, input.len);
-        if (ZSTD_isError(n) != 0) return l.raiseFmt("zstd decompress failed: {s}", .{ZSTD_getErrorName(n)});
-        list.items.len = n;
-        return retBytes(l, &list);
-    }
-
-    const dctx = ZSTD_createDCtx() orelse return l.raiseFmt("zstd decompress: failed to create context", .{});
-    defer _ = ZSTD_freeDCtx(dctx);
-    var zin: ZstdInBuffer = .{ .src = input.ptr, .size = input.len, .pos = 0 };
-    var ret: usize = 0;
-    const chunk = ZSTD_DStreamOutSize();
-    while (zin.pos < zin.size) {
-        list.ensureUnusedCapacity(gpa, chunk) catch return l.raiseMem();
-        const room = list.unusedCapacitySlice();
-        var zout: ZstdOutBuffer = .{ .dst = room.ptr, .size = room.len, .pos = 0 };
-        const before = zin.pos;
-        ret = ZSTD_decompressStream(dctx, &zout, &zin);
-        if (ZSTD_isError(ret) != 0) return l.raiseFmt("zstd decompress failed: {s}", .{ZSTD_getErrorName(ret)});
-        if (zout.pos == 0 and zin.pos == before and ret != 0) return l.raiseFmt("zstd decompress: incomplete data", .{});
-        list.items.len += zout.pos;
-        if (list.items.len > max) return tooBig(l, max);
-    }
-    if (ret != 0) return l.raiseFmt("zstd decompress: incomplete data", .{});
     return retBytes(l, &list);
 }
 
 // ---------------------------------------------------------------------
-// Brotli (vendored google/brotli)
-
-const BrotliDecoder = opaque {};
-const brotli_mode_generic: c_int = 0;
-const brotli_result_error: c_int = 0;
-const brotli_result_success: c_int = 1;
-const brotli_result_needs_more_output: c_int = 3;
-
-extern fn BrotliEncoderMaxCompressedSize(input_size: usize) usize;
-extern fn BrotliEncoderCompress(quality: c_int, lgwin: c_int, mode: c_int, input_size: usize, input: [*]const u8, encoded_size: *usize, encoded: [*]u8) c_int;
-extern fn BrotliDecoderCreateInstance(alloc: ?*const anyopaque, free: ?*const anyopaque, ctx: ?*anyopaque) ?*BrotliDecoder;
-extern fn BrotliDecoderDestroyInstance(s: *BrotliDecoder) void;
-extern fn BrotliDecoderDecompressStream(s: *BrotliDecoder, avail_in: *usize, next_in: *[*]const u8, avail_out: *usize, next_out: *[*]u8, total_out: ?*usize) c_int;
+// Brotli
 
 fn brotliCompress(l: *Thread) Error!u32 {
     const input = try checkInput(l, 1);
@@ -320,14 +259,10 @@ fn brotliCompress(l: *Thread) Error!u32 {
     if (quality < 0 or quality > 11) return aux.argError(l, 2, "quality must be 0-11", .{});
     if (lgwin < 10 or lgwin > 24) return aux.argError(l, 3, "lgwin must be 10-24", .{});
     const gpa = l.g.gpa;
-    var list: std.ArrayList(u8) = .empty;
+    const stream = brotli_compress.compressAlloc(gpa, input, .{ .quality = @intCast(quality), .lgwin = @intCast(lgwin) }) catch
+        return l.raiseMem();
+    var list: std.ArrayList(u8) = .fromOwnedSlice(stream);
     defer list.deinit(gpa);
-    var size = BrotliEncoderMaxCompressedSize(input.len);
-    if (size == 0) size = input.len + 256;
-    list.ensureTotalCapacity(gpa, size) catch return l.raiseMem();
-    if (BrotliEncoderCompress(@intCast(quality), @intCast(lgwin), brotli_mode_generic, input.len, input.ptr, &size, list.items.ptr) == 0)
-        return l.raiseFmt("brotli compress failed", .{});
-    list.items.len = size;
     return retBytes(l, &list);
 }
 
@@ -335,28 +270,14 @@ fn brotliDecompress(l: *Thread) Error!u32 {
     const input = try checkInput(l, 1);
     const max = try maxOut(l, 2);
     const gpa = l.g.gpa;
-    var list: std.ArrayList(u8) = .empty;
+    const data = brotli_decompress.decompressAlloc(gpa, input, max, .{}) catch |e| switch (e) {
+        error.OutOfMemory => return l.raiseMem(),
+        error.OutputTooLarge => return tooBig(l, max),
+        error.Truncated => return l.raiseFmt("brotli decompress: incomplete data", .{}),
+        error.Corrupt => return l.raiseFmt("brotli decompress failed", .{}),
+    };
+    var list: std.ArrayList(u8) = .fromOwnedSlice(data);
     defer list.deinit(gpa);
-    const s = BrotliDecoderCreateInstance(null, null, null) orelse
-        return l.raiseFmt("brotli decompress: failed to create decoder", .{});
-    defer BrotliDecoderDestroyInstance(s);
-
-    var next_in: [*]const u8 = input.ptr;
-    var avail_in = input.len;
-    const chunk = chunkSize(input.len);
-    var result: c_int = undefined;
-    while (true) {
-        list.ensureUnusedCapacity(gpa, chunk) catch return l.raiseMem();
-        const room = list.unusedCapacitySlice();
-        var next_out: [*]u8 = room.ptr;
-        var avail_out = room.len;
-        result = BrotliDecoderDecompressStream(s, &avail_in, &next_in, &avail_out, &next_out, null);
-        list.items.len += room.len - avail_out;
-        if (result == brotli_result_error) return l.raiseFmt("brotli decompress failed", .{});
-        if (list.items.len > max) return tooBig(l, max);
-        if (result != brotli_result_needs_more_output) break;
-    }
-    if (result != brotli_result_success) return l.raiseFmt("brotli decompress: incomplete data", .{});
     return retBytes(l, &list);
 }
 

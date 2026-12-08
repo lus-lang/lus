@@ -1573,6 +1573,11 @@ pub fn decompress(gpa: std.mem.Allocator, dst: []u8, src: []const u8) Error!usiz
     return o.len;
 }
 
+/// The declared content size that `decompressAlloc` reserves whatever the
+/// input, and the ratio of content to input up to which it reserves more.
+const prealloc_floor = 1 << 20;
+const prealloc_ratio = 256;
+
 /// Decompresses every frame of `src` into a new buffer that the caller
 /// owns. Fails with `error.OutputTooLarge` when the content is larger than
 /// `max_size` bytes.
@@ -1581,8 +1586,13 @@ pub fn decompressAlloc(gpa: std.mem.Allocator, src: []const u8, max_size: usize)
     defer gpa.destroy(c);
     c.init();
     var o: Out = .{ .gpa = gpa, .buf = &.{}, .len = 0, .limit = max_size };
+    // The declared size is a claim of a few bytes of input, so it sizes
+    // the buffer only while the input could plausibly hold that much, and
+    // the buffer of a larger claim grows with the data the frames hold.
     if (contentSize(src)) |n| {
-        if (n <= max_size) o.buf = try gpa.alloc(u8, @as(usize, @intCast(n)) + wildcopy);
+        if (n > max_size) return error.OutputTooLarge;
+        const plausible = @max(prealloc_floor, src.len *| prealloc_ratio);
+        if (n <= plausible) o.buf = try gpa.alloc(u8, @as(usize, @intCast(n)) + wildcopy);
     }
     errdefer gpa.free(o.buf);
     try decompressFrames(c, &o, src);

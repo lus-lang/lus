@@ -221,7 +221,7 @@ pub const BlockState = struct {
 
 pub fn minGain(src_size: usize, strat: Strategy) usize {
     const s = @backingInt(strat);
-    const minlog: u6 = if (s >= @backingInt(Strategy.btultra)) @intCast(s - 1) else 6;
+    const minlog: std.math.Log2Int(usize) = if (s >= @backingInt(Strategy.btultra)) @intCast(s - 1) else 6;
     return (src_size >> minlog) + 2;
 }
 
@@ -258,7 +258,7 @@ fn allBytesIdentical(src: []const u8) bool {
 }
 
 fn minLiteralsToCompress(strat: Strategy, repeat: entropy.HufRepeat) usize {
-    const shift: u6 = @intCast(@min(9 - @as(u32, @backingInt(strat)), 3));
+    const shift: std.math.Log2Int(usize) = @intCast(@min(9 - @as(u32, @backingInt(strat)), 3));
     return if (repeat == .valid) 6 else @as(usize, 8) << shift;
 }
 
