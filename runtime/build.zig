@@ -1049,6 +1049,9 @@ fn addCompressionSources(b: *std.Build, mod: *std.Build.Module) void {
 
     const brotli = b.dependency("brotli", .{});
     mod.addIncludePath(brotli.path("c/include"));
+    // The encoder rounds every floating point operation on its own, so its
+    // output is the same on every target and matches the native encoder.
+    const brotli_flags = std.mem.concat(b.allocator, []const u8, &.{ flags, &.{"-ffp-contract=off"} }) catch @panic("OOM");
     mod.addCSourceFiles(.{
         .root = brotli.path("c"),
         .files = &.{
@@ -1069,7 +1072,7 @@ fn addCompressionSources(b: *std.Build, mod: *std.Build.Module) void {
             "enc/metablock.c",            "enc/static_dict.c",
             "enc/utf8_util.c",
         },
-        .flags = flags,
+        .flags = brotli_flags,
     });
 
     // Zstandard builds without its x86 assembly decoder loop, so one

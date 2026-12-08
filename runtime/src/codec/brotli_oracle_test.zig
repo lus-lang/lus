@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const bdec = @import("brotli/decompress.zig");
+const benc = @import("brotli/compress.zig");
 const datagen = @import("datagen.zig");
 
 const c = struct {
@@ -156,6 +157,80 @@ test "brotli streams of the reference encoder decode natively" {
     std.debug.print("brotli: {d} reference streams decoded\n", .{checked});
 }
 
+/// Every quality of the encoder.
+const encoder_qualities = [_]u4{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+
+test "brotli native encoder writes the bytes of the reference" {
+    const gpa = std.testing.allocator;
+    var cases = try corpus(gpa);
+    defer freeCases(gpa, &cases);
+    var checked: usize = 0;
+    var failed: usize = 0;
+    const windows = [_]u5{ 10, 16, 18, 22, 24, 25, 30 };
+    for (encoder_qualities) |q| {
+        var first = true;
+        for (cases.items) |cs| {
+            for (windows) |lgwin| {
+                const want = try referenceEncode(gpa, cs.data, q, lgwin);
+                defer gpa.free(want);
+                const got = try benc.compressAlloc(gpa, cs.data, .{ .quality = q, .lgwin = lgwin });
+                defer gpa.free(got);
+                if (!std.mem.eql(u8, got, want)) {
+                    if (first) std.debug.print("{s} q{d} lgwin {d}: native {d} bytes, reference {d}, first difference at {d}\n", .{ cs.name, q, lgwin, got.len, want.len, std.mem.indexOfDiff(u8, got, want) orelse 0 });
+                    first = false;
+                    failed += 1;
+                } else checked += 1;
+            }
+        }
+    }
+    std.debug.print("brotli: {d} streams encoded like the reference, {d} differ\n", .{ checked, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+/// Encodes `data` at every quality and each of `windows`, natively and with
+/// the reference, and returns the number of streams that differ.
+fn encodeAgainstReference(gpa: std.mem.Allocator, name: []const u8, data: []const u8, windows: []const u5) !usize {
+    var failed: usize = 0;
+    for (encoder_qualities) |q| {
+        for (windows) |lgwin| {
+            const want = try referenceEncode(gpa, data, q, lgwin);
+            defer gpa.free(want);
+            const got = try benc.compressAlloc(gpa, data, .{ .quality = q, .lgwin = lgwin });
+            defer gpa.free(got);
+            if (!std.mem.eql(u8, got, want)) {
+                std.debug.print("{s} q{d} lgwin {d}: native {d} bytes, reference {d}, first difference at {d}\n", .{ name, q, lgwin, got.len, want.len, std.mem.indexOfDiff(u8, got, want) orelse 0 });
+                failed += 1;
+            }
+        }
+    }
+    return failed;
+}
+
+test "brotli native encoder writes the bytes of the reference for the test files" {
+    const gpa = std.testing.allocator;
+    var dir = try std.Io.Dir.cwd().openDir(std.testing.io, "brotli", .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var it = dir.iterate();
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(gpa);
+    var failed: usize = 0;
+    var n: usize = 0;
+    while (try it.next(std.testing.io)) |entry| {
+        if (entry.kind != .file) continue;
+        if (std.mem.indexOf(u8, entry.name, ".compressed") != null) continue;
+        const data = try dir.readFileAlloc(std.testing.io, entry.name, gpa, .limited(64 << 20));
+        defer gpa.free(data);
+        failed += try encodeAgainstReference(gpa, entry.name, data, &.{ 10, 16, 22, 24, 30 });
+        try all.appendSlice(gpa, data);
+        n += 1;
+    }
+    try std.testing.expect(n > 0);
+    // All the files together span several meta-blocks and wrap the ring
+    // buffer of the smaller windows.
+    failed += try encodeAgainstReference(gpa, "all test files", all.items, &.{ 16, 22, 24 });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
 test "brotli reference test files decode like the reference" {
     const gpa = std.testing.allocator;
     var dir = try std.Io.Dir.cwd().openDir(std.testing.io, "brotli", .{ .iterate = true });
@@ -238,4 +313,5 @@ test "brotli mutated streams decode like the reference" {
 
 test {
     _ = bdec;
+    _ = benc;
 }
