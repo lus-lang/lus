@@ -38,7 +38,7 @@ fn encodeMlen(length: usize, bits: *u64, numbits: *usize, nibblesbits: *u64) voi
     bits.* = length - 1;
 }
 
-fn storeCommandExtra(cmd: *const Command, w: *BitWriter) void {
+inline fn storeCommandExtra(cmd: *const Command, w: *BitWriter) void {
     const copylen_code = cmd.copyLenCode();
     const inscode = common.insertLengthCode(cmd.insert_len);
     const copycode = common.copyLengthCode(copylen_code);
@@ -663,12 +663,13 @@ fn storeDataWithHuffmanCodes(input: []const u8, start_pos: usize, mask: usize, c
         const cmd_code = cmd.cmd_prefix;
         w.writeBits(cmd_depth[cmd_code], cmd_bits[cmd_code]);
         storeCommandExtra(cmd, w);
-        var j = cmd.insert_len;
-        while (j != 0) : (j -= 1) {
-            const literal = input[pos & mask];
-            w.writeBits(lit_depth[literal], lit_bits[literal]);
-            pos += 1;
-        }
+        // The literals, in at most two runs where the ring buffer wraps.
+        const insert: usize = cmd.insert_len;
+        const from = pos & mask;
+        const head = @min(insert, mask + 1 - from);
+        w.writeSymbols(input[from..][0..head], lit_depth, lit_bits);
+        w.writeSymbols(input[0 .. insert - head], lit_depth, lit_bits);
+        pos += insert;
         pos += cmd.copyLen();
         if (cmd.copyLen() != 0 and cmd.cmd_prefix >= 128) {
             const dist_code = cmd.dist_prefix & 0x3FF;

@@ -162,6 +162,22 @@ pub const BitWriter = struct {
         w.pos += n_bits;
     }
 
+    /// Writes the codes of `symbols`, three to a store. A prefix code
+    /// takes at most 15 bits, so three fit in one write.
+    pub inline fn writeSymbols(w: *BitWriter, symbols: []const u8, depth: []const u8, bits: []const u16) void {
+        var i: usize = 0;
+        while (i + 3 <= symbols.len) : (i += 3) {
+            const a = symbols[i];
+            const b = symbols[i + 1];
+            const c = symbols[i + 2];
+            const da: u6 = @intCast(depth[a]);
+            const db: u6 = @intCast(depth[b]);
+            const v = @as(u64, bits[a]) | (@as(u64, bits[b]) << da) | (@as(u64, bits[c]) << (da + db));
+            w.writeBits(@as(usize, da) + db + depth[c], v);
+        }
+        while (i < symbols.len) : (i += 1) w.writeBits(depth[symbols[i]], bits[symbols[i]]);
+    }
+
     pub fn prepareStorage(w: *BitWriter) void {
         w.buf[w.pos >> 3] = 0;
     }
@@ -190,7 +206,7 @@ pub const ins_extra = [24]u32{ 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6
 pub const copy_base = [24]u32{ 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118 };
 pub const copy_extra = [24]u32{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24 };
 
-pub fn insertLengthCode(insertlen: usize) u16 {
+pub inline fn insertLengthCode(insertlen: usize) u16 {
     if (insertlen < 6) return @intCast(insertlen);
     if (insertlen < 130) {
         const nbits = log2FloorNonZero(insertlen - 2) - 1;
@@ -202,7 +218,7 @@ pub fn insertLengthCode(insertlen: usize) u16 {
     return 23;
 }
 
-pub fn copyLengthCode(copylen: usize) u16 {
+pub inline fn copyLengthCode(copylen: usize) u16 {
     if (copylen < 10) return @intCast(copylen - 2);
     if (copylen < 134) {
         const nbits = log2FloorNonZero(copylen - 6) - 1;
@@ -212,7 +228,7 @@ pub fn copyLengthCode(copylen: usize) u16 {
     return 23;
 }
 
-pub fn combineLengthCodes(inscode: u16, copycode: u16, use_last_distance: bool) u16 {
+pub inline fn combineLengthCodes(inscode: u16, copycode: u16, use_last_distance: bool) u16 {
     const bits64: u16 = (copycode & 0x7) | ((inscode & 0x7) << 3);
     if (use_last_distance and inscode < 8 and copycode < 16) {
         return if (copycode < 8) bits64 else bits64 | 64;
@@ -222,7 +238,7 @@ pub fn combineLengthCodes(inscode: u16, copycode: u16, use_last_distance: bool) 
     return @intCast(offset | bits64);
 }
 
-pub fn lengthCode(insertlen: usize, copylen: usize, use_last_distance: bool) u16 {
+pub inline fn lengthCode(insertlen: usize, copylen: usize, use_last_distance: bool) u16 {
     return combineLengthCodes(insertLengthCode(insertlen), copyLengthCode(copylen), use_last_distance);
 }
 
@@ -274,7 +290,7 @@ pub fn distanceCodeLimit(max_dist: u32, npostfix: u32, ndirect: u32) DistanceCod
     };
 }
 
-pub fn prefixEncodeCopyDistance(distance_code: usize, num_direct_codes: usize, postfix_bits: usize, code: *u16, extra_bits: *u32) void {
+pub inline fn prefixEncodeCopyDistance(distance_code: usize, num_direct_codes: usize, postfix_bits: usize, code: *u16, extra_bits: *u32) void {
     if (distance_code < num_distance_short_codes + num_direct_codes) {
         code.* = @intCast(distance_code);
         extra_bits.* = 0;
@@ -302,7 +318,7 @@ pub const Command = struct {
     /// in the high 6 bits.
     dist_prefix: u16,
 
-    pub fn init(dist: *const DistanceParams, insertlen: usize, copylen: usize, copylen_code_delta: i32, distance_code: usize) Command {
+    pub inline fn init(dist: *const DistanceParams, insertlen: usize, copylen: usize, copylen_code_delta: i32, distance_code: usize) Command {
         const delta: u32 = @as(u8, @bitCast(@as(i8, @truncate(copylen_code_delta))));
         var c: Command = .{
             .insert_len = @intCast(insertlen),
@@ -338,7 +354,7 @@ pub const Command = struct {
         return ((offset + extra) << @intCast(dist.distance_postfix_bits)) + lcode + dist.num_direct_distance_codes + num_distance_short_codes;
     }
 
-    pub fn distanceContext(self: *const Command) u32 {
+    pub inline fn distanceContext(self: *const Command) u32 {
         const r: u32 = self.cmd_prefix >> 6;
         const c: u32 = self.cmd_prefix & 7;
         if ((r == 0 or r == 2 or r == 4 or r == 7) and c <= 2) return c;
@@ -349,7 +365,7 @@ pub const Command = struct {
         return self.copy_len & 0x1FFFFFF;
     }
 
-    pub fn copyLenCode(self: *const Command) u32 {
+    pub inline fn copyLenCode(self: *const Command) u32 {
         const modifier = self.copy_len >> 25;
         const delta: i32 = @as(i8, @bitCast(@as(u8, @truncate(modifier | ((modifier & 0x40) << 1)))));
         return @bitCast(@as(i32, @intCast(self.copy_len & 0x1FFFFFF)) + delta);

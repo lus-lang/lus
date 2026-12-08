@@ -274,6 +274,11 @@ const RingBuffer = struct {
     total_size: u32,
     cur_size: u32 = 0,
     pos: u32 = 0,
+    /// The size the buffer grows to after the first block. A stream that
+    /// never fills the window needs only room for itself, because the
+    /// copy of the start after the end and the byte past it are read only
+    /// once the position wraps.
+    full_size: u32 = 0,
     /// Two bytes before the buffer, the buffer, and the slack after it.
     data: []u8 = &.{},
 
@@ -282,7 +287,12 @@ const RingBuffer = struct {
         const tail_bits: u5 = @intCast(p.lgblock);
         const size = @as(u32, 1) << window_bits;
         const tail_size = @as(u32, 1) << tail_bits;
-        return .{ .size = size, .mask = size - 1, .tail_size = tail_size, .total_size = size + tail_size };
+        return .{ .size = size, .mask = size - 1, .tail_size = tail_size, .total_size = size + tail_size, .full_size = size + tail_size };
+    }
+
+    /// Sizes the buffer for a stream of `len` bytes in all.
+    fn fitTo(rb: *RingBuffer, len: usize) void {
+        if (len + 64 < rb.size) rb.full_size = @intCast(len + 64);
     }
 
     fn deinit(rb: *RingBuffer, gpa: Allocator) void {
@@ -301,9 +311,11 @@ const RingBuffer = struct {
 
     fn initBuffer(rb: *RingBuffer, gpa: Allocator, buflen: u32) Allocator.Error!void {
         // Eight more bytes than the reference, all zero, so a wide load at
-        // the end never leaves the allocation.
+        // the end never leaves the allocation. Like the reference, the rest
+        // stays as the allocator returns it, so the pages of a large window
+        // that the stream never reaches are never touched.
         const new_data = try gpa.alloc(u8, 2 + buflen + slack + 8);
-        @memset(new_data, 0);
+        @memset(new_data[2 + buflen + slack ..], 0);
         if (rb.data.len != 0) {
             @memcpy(new_data[0 .. 2 + rb.cur_size + slack], rb.data[0 .. 2 + rb.cur_size + slack]);
             gpa.free(rb.data);
@@ -332,15 +344,18 @@ const RingBuffer = struct {
             @memcpy(rb.buffer()[0..n], bytes);
             return;
         }
-        if (rb.cur_size < rb.total_size) {
-            try rb.initBuffer(gpa, rb.total_size);
-            rb.buffer()[rb.size - 2] = 0;
-            rb.buffer()[rb.size - 1] = 0;
-            rb.buffer()[rb.size] = 241;
+        const full = rb.full_size == rb.total_size;
+        if (rb.cur_size < rb.full_size) {
+            try rb.initBuffer(gpa, rb.full_size);
+            if (full) {
+                rb.buffer()[rb.size - 2] = 0;
+                rb.buffer()[rb.size - 1] = 0;
+                rb.buffer()[rb.size] = 241;
+            }
         }
         const buf = rb.buffer();
         const masked_pos: usize = rb.pos & rb.mask;
-        rb.writeTail(bytes);
+        if (full) rb.writeTail(bytes);
         if (masked_pos + n <= rb.size) {
             @memcpy(buf[masked_pos..][0..n], bytes);
         } else {
@@ -351,8 +366,12 @@ const RingBuffer = struct {
         }
         const not_first_lap = (rb.pos & (@as(u32, 1) << 31)) != 0;
         const rb_pos_mask: u32 = (1 << 31) - 1;
-        rb.data[0] = buf[rb.size - 2];
-        rb.data[1] = buf[rb.size - 1];
+        // The two bytes before the buffer, which a fitted buffer keeps at
+        // zero as the full one does until the position wraps.
+        if (full) {
+            rb.data[0] = buf[rb.size - 2];
+            rb.data[1] = buf[rb.size - 1];
+        }
         rb.pos = (rb.pos & rb_pos_mask) +% @as(u32, @truncate(n & rb_pos_mask));
         if (not_first_lap) rb.pos |= @as(u32, 1) << 31;
     }
@@ -448,6 +467,7 @@ const Encoder = struct {
     fn compress(e: *Encoder, src: []const u8, out: *std.ArrayList(u8)) Error!void {
         var next_in: usize = 0;
         e.input_len = src.len;
+        e.rb.fitTo(src.len);
         while (true) {
             const remaining_block_size = e.remainingInputBlockSize();
             const available_in = src.len - next_in;
@@ -573,7 +593,6 @@ const Encoder = struct {
         if (!is_last and e.input_pos == e.last_flush_pos) return;
         const metablock_size: u32 = @intCast(e.input_pos - e.last_flush_pos);
         try e.storage.resize(gpa, 2 * @as(usize, metablock_size) + 503 + 8);
-        @memset(e.storage.items, 0);
         var w: BitWriter = .{ .buf = e.storage.items, .pos = e.last_bytes_bits };
         e.storage.items[0] = @truncate(e.last_bytes);
         e.storage.items[1] = @truncate(e.last_bytes >> 8);

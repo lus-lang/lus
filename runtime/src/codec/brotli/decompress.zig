@@ -115,7 +115,7 @@ const BitReader = struct {
     }
 
     // Reads up to 62 bits.
-    fn readWide(r: *BitReader, n: u32) u64 {
+    inline fn readWide(r: *BitReader, n: u32) u64 {
         if (n <= 32) return r.read(n);
         const lo = r.read(32);
         return lo | (r.read(n - 32) << 32);
@@ -240,6 +240,21 @@ fn buildSingle(gpa: std.mem.Allocator, codes: *std.ArrayList(Entry), sym: u16) E
 
 inline fn readSymbol(table: []const Entry, r: *BitReader) u16 {
     r.refill();
+    const idx: usize = @intCast(r.peek(root_bits));
+    const e = table[idx];
+    if (e.bits <= root_bits) {
+        r.drop(e.bits);
+        return e.value;
+    }
+    r.drop(root_bits);
+    const e2 = table[idx + e.value + @as(usize, @intCast(r.peek(e.bits - root_bits)))];
+    r.drop(e2.bits);
+    return e2.value;
+}
+
+// `readSymbol` without the refill, for a caller that has refilled for
+// this symbol.
+inline fn readSymbolFast(table: [*]const Entry, r: *BitReader) u16 {
     const idx: usize = @intCast(r.peek(root_bits));
     const e = table[idx];
     if (e.bits <= root_bits) {
@@ -529,6 +544,16 @@ const Decoder = struct {
         return trees;
     }
 
+    // Points `trees` at the literal tree of each context of block type
+    // `literal_type`. Returns whether every context uses the same tree.
+    fn literalTrees(d: *const Decoder, literal_type: u32, trees: *[64][*]const Entry) bool {
+        const slice = d.context_map[@as(usize, literal_type) << literal_context_bits ..][0..64];
+        const base = d.codes.items.ptr;
+        for (trees, slice) |*t, m| t.* = base + d.literal_trees[m];
+        const first: @Vector(64, u8) = @splat(slice[0]);
+        return @reduce(.And, @as(@Vector(64, u8), slice.*) == first);
+    }
+
     // `DecodeBlockTypeAndLength` for tree type `t`.
     fn switchBlock(d: *Decoder, t: usize) Error!void {
         if (d.num_types[t] <= 1) return error.Corrupt;
@@ -658,9 +683,14 @@ const Decoder = struct {
 
     // `ProcessCommandsInternal` on a flat output.
     fn commands(d: *Decoder) Error!void {
-        const br = &d.br;
+        // The bit reader lives in a local, which the stores to the output
+        // cannot alias, and goes back to `d` around the block switches.
+        var br_local = d.br;
+        const br = &br_local;
+        defer d.br = br_local;
         var literal_type = d.block_type_rb[1];
-        var context_slice = d.context_map[literal_type << literal_context_bits ..];
+        var lit_trees: [64][*]const Entry = undefined;
+        var trivial = d.literalTrees(literal_type, &lit_trees);
         var context_lut: []const u8 = tables.context_lookup[@as(usize, d.context_modes[literal_type] & 3) << 9 ..][0..512];
         var dist_slice = d.dist_context_map;
         var command_tree = d.tree(d.command_trees[0]);
@@ -670,34 +700,76 @@ const Decoder = struct {
         while (true) {
             if (br.next > br.src.len + 16) return error.Corrupt;
             if (d.block_length[1] == 0) {
+                d.br = br_local;
                 try d.switchBlock(1);
+                br_local = d.br;
                 command_tree = d.tree(d.command_trees[d.block_type_rb[3]]);
             }
             const cmd = tables.cmd_lut[readSymbol(command_tree, br)];
             var distance_code: i64 = cmd.distance_code;
             var distance_context: u32 = cmd.context;
             var dist_tree_index: u32 = dist_slice[distance_context];
+            // The extra bits of both lengths take at most 48 bits.
             br.refill();
-            const insert: usize = cmd.insert_offset + @as(usize, @intCast(br.read(cmd.insert_extra)));
-            const copy: usize = cmd.copy_offset + @as(usize, @intCast(br.read(cmd.copy_extra)));
+            const insert: usize = cmd.insert_offset + @as(usize, @intCast(br.peek(cmd.insert_extra)));
+            br.drop(cmd.insert_extra);
+            const copy: usize = cmd.copy_offset + @as(usize, @intCast(br.peek(cmd.copy_extra)));
+            br.drop(cmd.copy_extra);
             d.block_length[1] -%= 1;
             if (insert != 0) {
                 d.remaining -= @intCast(insert);
                 if (d.remaining < 0) return error.Corrupt;
                 var left = insert;
-                while (left > 0) : (left -= 1) {
+                var p1: u8 = if (pos >= 1) out[pos - 1] else 0;
+                var p2: u8 = if (pos >= 2) out[pos - 2] else 0;
+                while (true) {
                     if (d.block_length[0] == 0) {
+                        d.br = br_local;
                         try d.switchBlock(0);
+                        br_local = d.br;
                         literal_type = d.block_type_rb[1];
-                        context_slice = d.context_map[literal_type << literal_context_bits ..];
+                        trivial = d.literalTrees(literal_type, &lit_trees);
                         context_lut = tables.context_lookup[@as(usize, d.context_modes[literal_type] & 3) << 9 ..][0..512];
                     }
-                    const p1: u8 = if (pos >= 1) out[pos - 1] else 0;
-                    const p2: u8 = if (pos >= 2) out[pos - 2] else 0;
-                    const ctx = context_lut[p1] | context_lut[256 + @as(usize, p2)];
-                    out[pos] = @truncate(readSymbol(d.tree(d.literal_trees[context_slice[ctx]]), br));
-                    pos += 1;
-                    d.block_length[0] -%= 1;
+                    const n = @min(left, d.block_length[0]);
+                    d.block_length[0] -= @intCast(n);
+                    left -= n;
+                    const end = pos + n;
+                    // A symbol takes at most 15 bits, so one refill
+                    // covers three literals.
+                    if (trivial) {
+                        const t = lit_trees[0];
+                        while (end - pos >= 3) : (pos += 3) {
+                            br.refill();
+                            out[pos] = @truncate(readSymbolFast(t, br));
+                            out[pos + 1] = @truncate(readSymbolFast(t, br));
+                            out[pos + 2] = @truncate(readSymbolFast(t, br));
+                        }
+                        while (pos < end) : (pos += 1) {
+                            br.refill();
+                            out[pos] = @truncate(readSymbolFast(t, br));
+                        }
+                        p1 = if (pos >= 1) out[pos - 1] else 0;
+                        p2 = if (pos >= 2) out[pos - 2] else 0;
+                    } else {
+                        while (end - pos >= 3) : (pos += 3) {
+                            br.refill();
+                            inline for (0..3) |k| {
+                                const b: u8 = @truncate(readSymbolFast(lit_trees[context_lut[p1] | context_lut[256 + @as(usize, p2)]], br));
+                                out[pos + k] = b;
+                                p2 = p1;
+                                p1 = b;
+                            }
+                        }
+                        while (pos < end) : (pos += 1) {
+                            br.refill();
+                            const b: u8 = @truncate(readSymbolFast(lit_trees[context_lut[p1] | context_lut[256 + @as(usize, p2)]], br));
+                            out[pos] = b;
+                            p2 = p1;
+                            p1 = b;
+                        }
+                    }
+                    if (left == 0) break;
                 }
                 if (d.remaining <= 0) return;
             }
@@ -709,7 +781,9 @@ const Decoder = struct {
                 distance = d.dist_rb[d.dist_rb_idx & 3];
             } else {
                 if (d.block_length[2] == 0) {
+                    d.br = br_local;
                     try d.switchBlock(2);
+                    br_local = d.br;
                     dist_slice = d.dist_context_map[d.block_type_rb[5] << distance_context_bits ..];
                     dist_tree_index = dist_slice[distance_context];
                 }
@@ -773,7 +847,23 @@ inline fn copyMatch(out: []u8, pos: usize, distance: usize, len: usize) void {
         while (i < len) : (i += 16) out[pos + i ..][0..16].* = out[src + i ..][0..16].*;
         return;
     }
-    for (0..len) |i| out[pos + i] = out[src + i];
+    if (distance >= 8) {
+        var i: usize = 0;
+        while (i < len) : (i += 8) out[pos + i ..][0..8].* = out[src + i ..][0..8].*;
+        return;
+    }
+    if (distance == 1) {
+        @memset(out[pos..][0..len], out[src]);
+        return;
+    }
+    // A short period: the first bytes one at a time up to a multiple of
+    // the period of at least eight, then eight bytes at a time from that
+    // far back.
+    const period = distance * ((8 + distance - 1) / distance);
+    const head = @min(len, period);
+    for (0..head) |i| out[pos + i] = out[src + i];
+    var i: usize = head;
+    while (i < len) : (i += 8) out[pos + i ..][0..8].* = out[pos + i - period ..][0..8].*;
 }
 
 fn toUpperCase(p: []u8) usize {
@@ -904,6 +994,9 @@ pub fn decompressAlloc(gpa: std.mem.Allocator, src: []const u8, max_size: usize,
     };
     defer d.deinit();
     if (src.len == 0) return error.Corrupt;
+    // Most streams decode to a few times their size, so the output
+    // usually needs no second allocation.
+    d.out = try gpa.alloc(u8, @min(max_size, @max(src.len *| 4, 64 << 10)) + slack);
     try d.readWindowBits();
     d.max_backward = (@as(i64, 1) << @intCast(d.window_bits)) - window_gap;
     while (true) {

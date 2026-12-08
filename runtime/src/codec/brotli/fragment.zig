@@ -156,6 +156,13 @@ fn buildAndStoreCommandPrefixCode(s: *Arena, w: *BitWriter) void {
     bit_stream.storeHuffmanTree(depth[64..128], &s.tree, w);
 }
 
+// Writes the code of `code` and its `nbits` extra bits in one store. A
+// code takes at most 15 bits and its extra bits at most 24.
+inline fn writeCode(w: *BitWriter, depth: []const u8, bits: []const u16, code: usize, nbits: usize, extra: usize) void {
+    const d = depth[code];
+    w.writeBits(d + nbits, bits[code] | (@as(u64, extra) << @intCast(d)));
+}
+
 inline fn emitInsertLen(insertlen: usize, depth: []const u8, bits: []const u16, histo: []u32, w: *BitWriter) void {
     if (insertlen < 6) {
         const code = insertlen + 40;
@@ -166,31 +173,26 @@ inline fn emitInsertLen(insertlen: usize, depth: []const u8, bits: []const u16, 
         const nbits = log2FloorNonZero(tail) - 1;
         const prefix = tail >> @intCast(nbits);
         const inscode = (nbits << 1) + prefix + 42;
-        w.writeBits(depth[inscode], bits[inscode]);
-        w.writeBits(nbits, tail - (prefix << @intCast(nbits)));
+        writeCode(w, depth, bits, inscode, nbits, tail - (prefix << @intCast(nbits)));
         histo[inscode] += 1;
     } else if (insertlen < 2114) {
         const tail = insertlen - 66;
         const nbits = log2FloorNonZero(tail);
         const code = nbits + 50;
-        w.writeBits(depth[code], bits[code]);
-        w.writeBits(nbits, tail - (@as(usize, 1) << @intCast(nbits)));
+        writeCode(w, depth, bits, code, nbits, tail - (@as(usize, 1) << @intCast(nbits)));
         histo[code] += 1;
     } else {
-        w.writeBits(depth[61], bits[61]);
-        w.writeBits(12, insertlen - 2114);
+        writeCode(w, depth, bits, 61, 12, insertlen - 2114);
         histo[61] += 1;
     }
 }
 
 inline fn emitLongInsertLen(insertlen: usize, depth: []const u8, bits: []const u16, histo: []u32, w: *BitWriter) void {
     if (insertlen < 22594) {
-        w.writeBits(depth[62], bits[62]);
-        w.writeBits(14, insertlen - 6210);
+        writeCode(w, depth, bits, 62, 14, insertlen - 6210);
         histo[62] += 1;
     } else {
-        w.writeBits(depth[63], bits[63]);
-        w.writeBits(24, insertlen - 22594);
+        writeCode(w, depth, bits, 63, 24, insertlen - 22594);
         histo[63] += 1;
     }
 }
@@ -204,19 +206,16 @@ inline fn emitCopyLen(copylen: usize, depth: []const u8, bits: []const u16, hist
         const nbits = log2FloorNonZero(tail) - 1;
         const prefix = tail >> @intCast(nbits);
         const code = (nbits << 1) + prefix + 20;
-        w.writeBits(depth[code], bits[code]);
-        w.writeBits(nbits, tail - (prefix << @intCast(nbits)));
+        writeCode(w, depth, bits, code, nbits, tail - (prefix << @intCast(nbits)));
         histo[code] += 1;
     } else if (copylen < 2118) {
         const tail = copylen - 70;
         const nbits = log2FloorNonZero(tail);
         const code = nbits + 28;
-        w.writeBits(depth[code], bits[code]);
-        w.writeBits(nbits, tail - (@as(usize, 1) << @intCast(nbits)));
+        writeCode(w, depth, bits, code, nbits, tail - (@as(usize, 1) << @intCast(nbits)));
         histo[code] += 1;
     } else {
-        w.writeBits(depth[39], bits[39]);
-        w.writeBits(24, copylen - 2118);
+        writeCode(w, depth, bits, 39, 24, copylen - 2118);
         histo[39] += 1;
     }
 }
@@ -230,14 +229,12 @@ inline fn emitCopyLenLastDistance(copylen: usize, depth: []const u8, bits: []con
         const nbits = log2FloorNonZero(tail) - 1;
         const prefix = tail >> @intCast(nbits);
         const code = (nbits << 1) + prefix + 4;
-        w.writeBits(depth[code], bits[code]);
-        w.writeBits(nbits, tail - (prefix << @intCast(nbits)));
+        writeCode(w, depth, bits, code, nbits, tail - (prefix << @intCast(nbits)));
         histo[code] += 1;
     } else if (copylen < 136) {
         const tail = copylen - 8;
         const code = (tail >> 5) + 30;
-        w.writeBits(depth[code], bits[code]);
-        w.writeBits(5, tail & 31);
+        writeCode(w, depth, bits, code, 5, tail & 31);
         w.writeBits(depth[64], bits[64]);
         histo[code] += 1;
         histo[64] += 1;
@@ -245,14 +242,12 @@ inline fn emitCopyLenLastDistance(copylen: usize, depth: []const u8, bits: []con
         const tail = copylen - 72;
         const nbits = log2FloorNonZero(tail);
         const code = nbits + 28;
-        w.writeBits(depth[code], bits[code]);
-        w.writeBits(nbits, tail - (@as(usize, 1) << @intCast(nbits)));
+        writeCode(w, depth, bits, code, nbits, tail - (@as(usize, 1) << @intCast(nbits)));
         w.writeBits(depth[64], bits[64]);
         histo[code] += 1;
         histo[64] += 1;
     } else {
-        w.writeBits(depth[39], bits[39]);
-        w.writeBits(24, copylen - 2120);
+        writeCode(w, depth, bits, 39, 24, copylen - 2120);
         w.writeBits(depth[64], bits[64]);
         histo[39] += 1;
         histo[64] += 1;
@@ -265,13 +260,12 @@ inline fn emitDistance(distance: usize, depth: []const u8, bits: []const u16, hi
     const prefix = (d >> @intCast(nbits)) & 1;
     const offset = (2 + prefix) << @intCast(nbits);
     const distcode = 2 * (nbits - 1) + prefix + 80;
-    w.writeBits(depth[distcode], bits[distcode]);
-    w.writeBits(nbits, d - offset);
+    writeCode(w, depth, bits, distcode, nbits, d - offset);
     histo[distcode] += 1;
 }
 
 inline fn emitLiterals(input: []const u8, depth: []const u8, bits: []const u16, w: *BitWriter) void {
-    for (input) |lit| w.writeBits(depth[lit], bits[lit]);
+    w.writeSymbols(input, depth, bits);
 }
 
 pub fn storeMetaBlockHeader(len: usize, is_uncompressed: bool, w: *BitWriter) void {
@@ -351,7 +345,12 @@ const cmd_histo_seed = [128]u32{
     1, 1, 1, 1, 0, 0, 0, 0,
 };
 
-fn compressFragmentFastImpl(s: *Arena, all: []const u8, is_last: bool, table: []i32, comptime table_bits: u6, w: *BitWriter) void {
+fn compressFragmentFastImpl(s: *Arena, all: []const u8, is_last: bool, table: []i32, comptime table_bits: u6, w_out: *BitWriter) void {
+    // The writer lives in a local, which the stores to the output and the
+    // table cannot alias. The calls that are not inlined get a copy.
+    var w_local = w_out.*;
+    const w = &w_local;
+    defer w_out.* = w_local;
     const cmd_depth = &s.cmd_depth;
     const cmd_bits = &s.cmd_bits;
     const cmd_histo = &s.cmd_histo;
@@ -377,9 +376,17 @@ fn compressFragmentFastImpl(s: *Arena, all: []const u8, is_last: bool, table: []
     var last_distance: isize = undefined;
     const shift: u6 = @intCast(64 - @as(u32, table_bits));
 
-    storeMetaBlockHeader(block_size, false, w);
+    {
+        var t = w_local;
+        storeMetaBlockHeader(block_size, false, &t);
+        w_local = t;
+    }
     w.writeBits(13, 0);
-    literal_ratio = buildAndStoreLiteralPrefixCode(s, all[input..][0..block_size], w);
+    {
+        var t = w_local;
+        literal_ratio = buildAndStoreLiteralPrefixCode(s, all[input..][0..block_size], &t);
+        w_local = t;
+    }
     {
         var i: usize = 0;
         while (i + 7 < s.cmd_code_numbits) : (i += 8) w.writeBits(8, s.cmd_code[i >> 3]);
@@ -434,7 +441,11 @@ fn compressFragmentFastImpl(s: *Arena, all: []const u8, is_last: bool, table: []
                     if (insert < 6210) {
                         emitInsertLen(insert, cmd_depth, cmd_bits, cmd_histo, w);
                     } else if (shouldUseUncompressedMode(metablock_start, next_emit, insert, literal_ratio)) {
-                        emitUncompressedMetaBlock(all[metablock_start..base], mlen_storage_ix - 3, w);
+                        {
+                            var t = w_local;
+                            emitUncompressedMetaBlock(all[metablock_start..base], mlen_storage_ix - 3, &t);
+                            w_local = t;
+                        }
                         input_size -= base - input;
                         input = base;
                         next_emit = input;
@@ -506,7 +517,11 @@ fn compressFragmentFastImpl(s: *Arena, all: []const u8, is_last: bool, table: []
                     emitInsertLen(insert, cmd_depth, cmd_bits, cmd_histo, w);
                     emitLiterals(all[next_emit..][0..insert], lit_depth, lit_bits, w);
                 } else if (shouldUseUncompressedMode(metablock_start, next_emit, insert, literal_ratio)) {
-                    emitUncompressedMetaBlock(all[metablock_start..ip_end], mlen_storage_ix - 3, w);
+                    {
+                        var t = w_local;
+                        emitUncompressedMetaBlock(all[metablock_start..ip_end], mlen_storage_ix - 3, &t);
+                        w_local = t;
+                    }
                 } else {
                     emitLongInsertLen(insert, cmd_depth, cmd_bits, cmd_histo, w);
                     emitLiterals(all[next_emit..][0..insert], lit_depth, lit_bits, w);
@@ -520,10 +535,22 @@ fn compressFragmentFastImpl(s: *Arena, all: []const u8, is_last: bool, table: []
             block_size = @min(input_size, first_block_size);
             total_block_size = block_size;
             mlen_storage_ix = w.pos + 3;
-            storeMetaBlockHeader(block_size, false, w);
+            {
+                var t = w_local;
+                storeMetaBlockHeader(block_size, false, &t);
+                w_local = t;
+            }
             w.writeBits(13, 0);
-            literal_ratio = buildAndStoreLiteralPrefixCode(s, all[input..][0..block_size], w);
-            buildAndStoreCommandPrefixCode(s, w);
+            {
+                var t = w_local;
+                literal_ratio = buildAndStoreLiteralPrefixCode(s, all[input..][0..block_size], &t);
+                w_local = t;
+            }
+            {
+                var t = w_local;
+                buildAndStoreCommandPrefixCode(s, &t);
+                w_local = t;
+            }
             continue :outer;
         }
         break;

@@ -11,7 +11,7 @@ const Params = common.Params;
 
 /// The distance code of `distance`, which is one of the short codes when
 /// the distance is close to one of the last distances.
-pub fn computeDistanceCode(distance: usize, max_distance: usize, dist_cache: *const [16]i32) usize {
+pub inline fn computeDistanceCode(distance: usize, max_distance: usize, dist_cache: *const [16]i32) usize {
     if (distance <= max_distance) {
         const distance_plus_3 = distance + 3;
         const d0 = hash.cacheDistance(dist_cache[0]);
@@ -60,7 +60,7 @@ pub fn createBackwardReferences(
 
 fn createImpl(
     comptime H: type,
-    h: *H,
+    h_out: *H,
     num_bytes: usize,
     position_in: usize,
     ringbuffer: [*]const u8,
@@ -68,6 +68,14 @@ fn createImpl(
     params: *const Params,
     st: State,
 ) void {
+    // The hasher and the distance cache live in locals, which the stores
+    // to the hash table and the commands cannot alias.
+    var h_local = h_out.*;
+    defer h_out.* = h_local;
+    const h = &h_local;
+    var dist_cache_local = st.dist_cache.*;
+    defer st.dist_cache.* = dist_cache_local;
+    const dist_cache = &dist_cache_local;
     var position = position_in;
     const max_backward_limit = common.maxBackwardLimit(@intCast(params.lgwin));
     var n: usize = 0;
@@ -77,10 +85,12 @@ fn createImpl(
     const random_heuristics_window_size: usize = if (params.quality < 9) 64 else 512;
     var apply_random_heuristics = position + random_heuristics_window_size;
     const min_score = hash.score_base + 100;
-    const dist_cache = st.dist_cache;
     const max_distance_limit: usize = params.dist.max_distance;
     h.prepareDistanceCache(dist_cache);
     while (position + H.hash_type_length < pos_end) {
+        // The lazy search looks at the next position right after this one,
+        // so its bucket loads while this one is searched.
+        h.prefetch(ringbuffer, ringbuffer_mask, position + 1);
         var max_length = pos_end - position;
         var max_distance = @min(position, max_backward_limit);
         var dictionary_start = @min(position, max_backward_limit);

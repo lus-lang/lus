@@ -64,7 +64,7 @@ pub inline fn hash14(data: [*]const u8) u32 {
     return (load32(data) *% hash_mul32) >> (32 - 14);
 }
 
-pub fn extendDistanceCache(distance_cache: *[16]i32, num_distances: usize) void {
+pub inline fn extendDistanceCache(distance_cache: *[16]i32, num_distances: usize) void {
     if (num_distances > 4) {
         const last_distance = distance_cache[0];
         distance_cache[4] = last_distance -% 1;
@@ -85,7 +85,7 @@ pub fn extendDistanceCache(distance_cache: *[16]i32, num_distances: usize) void 
     }
 }
 
-fn testStaticDictionaryItem(len: usize, word_idx: usize, data: [*]const u8, max_length: usize, max_backward: usize, max_distance: usize, out: *SearchResult) bool {
+inline fn testStaticDictionaryItem(len: usize, word_idx: usize, data: [*]const u8, max_length: usize, max_backward: usize, max_distance: usize, out: *SearchResult) bool {
     const offset = decompress.dict_offsets[len] + len * word_idx;
     if (len > max_length) return false;
     const matchlen = findMatchLengthWithLimit(data, decompress.dictionary[offset..].ptr, len);
@@ -103,7 +103,7 @@ fn testStaticDictionaryItem(len: usize, word_idx: usize, data: [*]const u8, max_
     return true;
 }
 
-pub fn searchInStaticDictionary(c: *Common, data: [*]const u8, max_length: usize, max_backward: usize, max_distance: usize, out: *SearchResult, shallow: bool) void {
+pub inline fn searchInStaticDictionary(c: *Common, data: [*]const u8, max_length: usize, max_backward: usize, max_distance: usize, out: *SearchResult, shallow: bool) void {
     if (c.dict_num_matches < (c.dict_num_lookups >> 7)) return;
     var key: usize = @as(usize, hash14(data)) << 1;
     const n: usize = if (shallow) 1 else 2;
@@ -187,7 +187,7 @@ pub fn Quickly(comptime bucket_bits: u5, comptime sweep_bits: u2, comptime hash_
             }
         }
 
-        pub fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
+        pub inline fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
             var i = ix_start;
             while (i < ix_end) : (i += 1) self.store(data, mask, i);
         }
@@ -200,9 +200,13 @@ pub fn Quickly(comptime bucket_bits: u5, comptime sweep_bits: u2, comptime hash_
             }
         }
 
-        pub fn prepareDistanceCache(_: *Self, _: *[16]i32) void {}
+        pub inline fn prefetch(self: *Self, data: [*]const u8, mask: usize, ix: usize) void {
+            @prefetch(&self.buckets[hashBytes(data + (ix & mask))], .{});
+        }
 
-        pub fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
+        pub inline fn prepareDistanceCache(_: *Self, _: *[16]i32) void {}
+
+        pub inline fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
             const data = s.data;
             const buckets = self.buckets;
             const best_len_in = out.len;
@@ -322,8 +326,9 @@ pub fn LongestMatch(comptime wide: bool) type {
             const block_size = @as(usize, 1) << @intCast(hp.block_bits);
             const num = try gpa.alloc(u16, bucket_size);
             errdefer gpa.free(num);
+            // `prepare` zeroes the counts, and a search reads only the
+            // entries of a bucket that its count says are written.
             const buckets = try gpa.alloc(u32, bucket_size * block_size);
-            @memset(buckets, 0);
             return .{
                 .bucket_size = bucket_size,
                 .block_size = block_size,
@@ -358,7 +363,7 @@ pub fn LongestMatch(comptime wide: bool) type {
             self.num[key] +%= 1;
         }
 
-        pub fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
+        pub inline fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
             var i = ix_start;
             while (i < ix_end) : (i += 1) self.store(data, mask, i);
         }
@@ -371,11 +376,17 @@ pub fn LongestMatch(comptime wide: bool) type {
             }
         }
 
-        pub fn prepareDistanceCache(self: *Self, distance_cache: *[16]i32) void {
+        pub inline fn prefetch(self: *Self, data: [*]const u8, mask: usize, ix: usize) void {
+            const key = self.hashBytes(data + (ix & mask));
+            @prefetch(&self.num[key], .{});
+            @prefetch(&self.buckets[key << self.block_bits], .{});
+        }
+
+        pub inline fn prepareDistanceCache(self: *Self, distance_cache: *[16]i32) void {
             extendDistanceCache(distance_cache, self.num_last_distances_to_check);
         }
 
-        pub fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
+        pub inline fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
             const data = s.data;
             const mask = s.ring_buffer_mask;
             const cur_ix = s.cur_ix;
@@ -537,7 +548,7 @@ pub fn ForgetfulChain(comptime bucket_bits: u5, comptime num_banks: usize, compt
             self.head[key] = @intCast(idx);
         }
 
-        pub fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
+        pub inline fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
             var i = ix_start;
             while (i < ix_end) : (i += 1) self.store(data, mask, i);
         }
@@ -550,11 +561,17 @@ pub fn ForgetfulChain(comptime bucket_bits: u5, comptime num_banks: usize, compt
             }
         }
 
-        pub fn prepareDistanceCache(_: *Self, distance_cache: *[16]i32) void {
+        pub inline fn prefetch(self: *Self, data: [*]const u8, mask: usize, ix: usize) void {
+            const key = hashBytes(data + (ix & mask));
+            @prefetch(&self.addr[key], .{});
+            @prefetch(&self.head[key], .{});
+        }
+
+        pub inline fn prepareDistanceCache(_: *Self, distance_cache: *[16]i32) void {
             extendDistanceCache(distance_cache, num_last_distances_to_check);
         }
 
-        pub fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
+        pub inline fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
             const data = s.data;
             const mask = s.ring_buffer_mask;
             const cur_ix = s.cur_ix;
@@ -668,7 +685,7 @@ pub fn Rolling(comptime jump: usize) type {
 
         pub inline fn store(_: *Self, _: [*]const u8, _: usize, _: usize) void {}
 
-        pub fn storeRange(_: *Self, _: [*]const u8, _: usize, _: usize, _: usize) void {}
+        pub inline fn storeRange(_: *Self, _: [*]const u8, _: usize, _: usize, _: usize) void {}
 
         pub fn stitchToPreviousBlock(self: *Self, num_bytes: usize, position_in: usize, ringbuffer: [*]const u8, mask: usize) void {
             var position = position_in;
@@ -684,9 +701,11 @@ pub fn Rolling(comptime jump: usize) type {
             self.next_ix = position;
         }
 
-        pub fn prepareDistanceCache(_: *Self, _: *[16]i32) void {}
+        pub inline fn prefetch(_: *Self, _: [*]const u8, _: usize, _: usize) void {}
 
-        pub fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
+        pub inline fn prepareDistanceCache(_: *Self, _: *[16]i32) void {}
+
+        pub inline fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
             const data = s.data;
             const mask = s.ring_buffer_mask;
             const cur_ix = s.cur_ix;
@@ -751,7 +770,7 @@ pub fn Composite(comptime A: type, comptime B: type) type {
             self.b.store(data, mask, ix);
         }
 
-        pub fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
+        pub inline fn storeRange(self: *Self, data: [*]const u8, mask: usize, ix_start: usize, ix_end: usize) void {
             self.a.storeRange(data, mask, ix_start, ix_end);
             self.b.storeRange(data, mask, ix_start, ix_end);
         }
@@ -761,12 +780,17 @@ pub fn Composite(comptime A: type, comptime B: type) type {
             self.b.stitchToPreviousBlock(num_bytes, position, ringbuffer, mask);
         }
 
-        pub fn prepareDistanceCache(self: *Self, distance_cache: *[16]i32) void {
+        pub inline fn prefetch(self: *Self, data: [*]const u8, mask: usize, ix: usize) void {
+            self.a.prefetch(data, mask, ix);
+            self.b.prefetch(data, mask, ix);
+        }
+
+        pub inline fn prepareDistanceCache(self: *Self, distance_cache: *[16]i32) void {
             self.a.prepareDistanceCache(distance_cache);
             self.b.prepareDistanceCache(distance_cache);
         }
 
-        pub fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
+        pub inline fn findLongestMatch(self: *Self, s: Search, out: *SearchResult) void {
             self.a.findLongestMatch(s, out);
             self.b.findLongestMatch(s, out);
         }
@@ -1081,6 +1105,8 @@ pub const H10 = struct {
             }
         }
     }
+
+    pub inline fn prefetch(_: *H10, _: [*]const u8, _: usize, _: usize) void {}
 
     pub fn prepareDistanceCache(_: *H10, _: *[16]i32) void {}
 };

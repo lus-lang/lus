@@ -328,7 +328,7 @@ fn storeCommands(s: *Arena, literals: []const u8, commands: []const u32, w: *Bit
         w.writeBits(num_extra_bits[code], extra);
         if (code < 24) {
             const insert = common.ins_base[code] + extra;
-            for (literals[lit..][0..insert]) |l| w.writeBits(s.lit_depth[l], s.lit_bits[l]);
+            w.writeSymbols(literals[lit..][0..insert], &s.lit_depth, &s.lit_bits);
             lit += insert;
         }
     }
