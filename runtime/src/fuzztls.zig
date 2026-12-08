@@ -1,143 +1,57 @@
-//! Tests and fuzz targets for the TLS layer (`lib/tls.zig` and the
-//! vendored Mbed TLS). A client and a server run a handshake in memory,
-//! where each reads what the other wrote, with a certificate that the test
-//! makes when it runs. The fuzz targets feed bytes to a client that waits
-//! for the flight of a server, to a server that waits for the hello of a
-//! client, to a connection after its handshake, and to the parsers of
-//! certificates and keys. Their seeds are the bytes of a real handshake,
-//! recorded when the target starts.
+//! Fuzz targets for the native TLS layer of `src/tls`. The fuzz targets
+//! feed bytes to a client that waits for the flight of a server, to a
+//! server that waits for the hello of a client, to a connection after its
+//! handshake, and to the parsers of certificates and keys. Their seeds are
+//! the bytes of a real handshake, recorded when the target starts.
 
 const std = @import("std");
-const tls = @import("lib/tls.zig");
+const tls = @import("tls/root.zig");
+const x509 = tls.x509;
 
 const Smith = std.testing.Smith;
 const gpa = std.testing.allocator;
+const io = std.testing.io;
 
-const read = tls.codes.read;
+fn newConfig(server: bool) !*tls.Config {
+    const cfg = try tls.Config.create(gpa, io, server);
+    cfg.verify = false;
+    return cfg;
+}
 
-/// A client and a server whose handshake runs in memory.
-const Pair = struct {
-    client: tls.MemoryEnd = .{ .conn = undefined, .gpa = gpa },
-    server: tls.MemoryEnd = .{ .conn = undefined, .gpa = gpa },
-    client_cfg: *tls.Config,
-    server_cfg: *tls.Config,
-    /// What each end wrote, in the order the flights went out.
-    client_wrote: std.ArrayList(u8) = .empty,
-    server_wrote: std.ArrayList(u8) = .empty,
+const Identity = struct {
+    var id: ?tls.TestIdentity = null;
 
-    fn init(p: *Pair, id: *const tls.TestIdentity) !void {
-        p.client_cfg = try tls.memoryConfig(false);
-        errdefer tls.freeConfig(p.client_cfg);
-        p.server_cfg = try tls.memoryConfig(true);
-        errdefer tls.freeConfig(p.server_cfg);
-        try tls.memoryOwn(p.server_cfg, id);
-        try p.client.init(p.client_cfg, "localhost");
-        errdefer p.client.deinit();
-        try p.server.init(p.server_cfg, null);
-    }
-
-    fn deinit(p: *Pair) void {
-        p.client.deinit();
-        p.server.deinit();
-        tls.freeConfig(p.client_cfg);
-        tls.freeConfig(p.server_cfg);
-        p.client_wrote.deinit(gpa);
-        p.server_wrote.deinit(gpa);
-    }
-
-    /// Hands what one end wrote to the other and runs both handshakes
-    /// until they finish. Fails when either end fails.
-    fn handshake(p: *Pair) !void {
-        var client_done = false;
-        var server_done = false;
-        var rounds: usize = 0;
-        var c_in: std.ArrayList(u8) = .empty;
-        defer c_in.deinit(gpa);
-        var s_in: std.ArrayList(u8) = .empty;
-        defer s_in.deinit(gpa);
-        while (!(client_done and server_done)) : (rounds += 1) {
-            if (rounds > 32) return error.HandshakeStuck;
-            if (!client_done) {
-                const r = p.client.step();
-                if (r == 0) client_done = true else if (r != read) return error.ClientFailed;
-            }
-            try p.client_wrote.appendSlice(gpa, p.client.out.items);
-            try s_in.appendSlice(gpa, p.client.out.items);
-            p.client.out.clearRetainingCapacity();
-            p.server.in = s_in.items;
-            if (!server_done) {
-                const r = p.server.step();
-                if (r == 0) server_done = true else if (r != read) return error.ServerFailed;
-            }
-            try p.server_wrote.appendSlice(gpa, p.server.out.items);
-            try c_in.appendSlice(gpa, p.server.out.items);
-            p.server.out.clearRetainingCapacity();
-            p.client.in = c_in.items;
-        }
-        // The input of each end stays valid only for this call.
-        p.client.in = &.{};
-        p.client.in_pos = 0;
-        p.server.in = &.{};
-        p.server.in_pos = 0;
+    fn get() !*const tls.TestIdentity {
+        if (id == null) id = try tls.TestIdentity.selfSigned(std.heap.page_allocator, .p256, "localhost", tls.suites.Rng.fromIo(&io));
+        return &id.?;
     }
 };
 
-var identity: ?tls.TestIdentity = null;
-
-fn testIdentity() !*const tls.TestIdentity {
-    if (identity == null) {
-        identity = .{};
-        try identity.?.make("localhost");
-    }
-    return &identity.?;
+fn serverConfig() !*tls.Config {
+    const cfg = try newConfig(true);
+    errdefer cfg.release();
+    const id = try Identity.get();
+    try cfg.addIdentity(id.cert.items, id.key.items, null);
+    return cfg;
 }
 
 test "a client and a server finish a handshake and exchange data" {
-    var p: Pair = .{ .client_cfg = undefined, .server_cfg = undefined };
-    try p.init(try testIdentity());
+    const ccfg = try newConfig(false);
+    defer ccfg.release();
+    const scfg = try serverConfig();
+    defer scfg.release();
+    var p: tls.Pair = undefined;
+    try p.init(gpa, ccfg, scfg, "localhost");
     defer p.deinit();
     try p.handshake();
-    try std.testing.expect(p.client.write("ping") == 4);
-    p.server.in = p.client.out.items;
-    p.server.in_pos = 0;
+    try std.testing.expectEqual(4, try p.client.write("ping"));
     var buf: [64]u8 = undefined;
-    var n = p.server.read(&buf);
-    // A TLS 1.3 server may first hand over a session ticket, which the
-    // read takes in passing.
-    if (n < 0) n = p.server.read(&buf);
-    try std.testing.expectEqualStrings("ping", buf[0..@intCast(n)]);
+    const n = try p.server.read(&buf);
+    try std.testing.expectEqualStrings("ping", buf[0..n]);
 }
 
-/// Records the flights of one real handshake, for seeds. The seeds live
-/// as long as the process, since every target reads them.
-fn recordHandshake(client: *std.ArrayList(u8), server: *std.ArrayList(u8)) !void {
-    var p: Pair = .{ .client_cfg = undefined, .server_cfg = undefined };
-    try p.init(try testIdentity());
-    defer p.deinit();
-    try p.handshake();
-    try client.appendSlice(std.heap.page_allocator, p.client_wrote.items);
-    try server.appendSlice(std.heap.page_allocator, p.server_wrote.items);
-}
-
-/// Runs the handshake of `end` over `input`, which ends the stream once
-/// it runs out, until it finishes or fails, then reads what follows.
-fn drive(end: *tls.MemoryEnd, input: []const u8) void {
-    end.in = input;
-    end.in_pos = 0;
-    end.eof_at_end = true;
-    var rounds: usize = 0;
-    while (rounds < 64) : (rounds += 1) {
-        const r = end.step();
-        end.out.clearRetainingCapacity();
-        if (r != read) break;
-    }
-    var buf: [256]u8 = undefined;
-    rounds = 0;
-    while (rounds < 64) : (rounds += 1) {
-        if (end.read(&buf) <= 0) break;
-    }
-}
-
+/// The flights of one real handshake, for seeds. The seeds live as long as
+/// the process, since every target reads them.
 const seeds = struct {
     var client: std.ArrayList(u8) = .empty;
     var server: std.ArrayList(u8) = .empty;
@@ -145,12 +59,48 @@ const seeds = struct {
 
     fn get() ![2][]const u8 {
         if (!recorded) {
-            try recordHandshake(&client, &server);
+            const ccfg = try newConfig(false);
+            defer ccfg.release();
+            const scfg = try serverConfig();
+            defer scfg.release();
+            var p: tls.Pair = undefined;
+            try p.init(gpa, ccfg, scfg, "localhost");
+            defer p.deinit();
+            try p.handshake();
+            try client.appendSlice(std.heap.page_allocator, p.c2s.data.items);
+            try server.appendSlice(std.heap.page_allocator, p.s2c.data.items);
             recorded = true;
         }
         return .{ client.items, server.items };
     }
 };
+
+/// Runs the handshake of a connection under `cfg` over `input`, which ends
+/// the stream once it runs out, until it finishes or fails, then reads
+/// what follows.
+fn drive(cfg: *tls.Config, servername: ?[]const u8, input: []const u8) !void {
+    var in: tls.Pipe = .{ .closed = true };
+    defer in.data.deinit(gpa);
+    try in.data.appendSlice(gpa, input);
+    var out: tls.Pipe = .{};
+    defer out.data.deinit(gpa);
+    var end: tls.MemoryEnd = .{ .gpa = gpa, .in = &in, .out = &out };
+    const c = try tls.Conn.create(gpa, cfg, servername, end.transport());
+    defer c.destroy();
+    var rounds: usize = 0;
+    while (rounds < 64) : (rounds += 1) {
+        c.handshake() catch |e| switch (e) {
+            error.WantRead, error.WantWrite => continue,
+            else => break,
+        };
+        break;
+    }
+    var buf: [256]u8 = undefined;
+    rounds = 0;
+    while (rounds < 64) : (rounds += 1) {
+        _ = c.read(&buf) catch break;
+    }
+}
 
 fn sliceInput(smith: *Smith, buf: []u8) []u8 {
     const n = smith.slice(buf);
@@ -162,13 +112,9 @@ test "fuzz: a client parses any flight of a server" {
     try std.testing.fuzz({}, struct {
         fn one(_: void, smith: *Smith) anyerror!void {
             var buf: [8192]u8 = undefined;
-            const input = sliceInput(smith, &buf);
-            const cfg = try tls.memoryConfig(false);
-            defer tls.freeConfig(cfg);
-            var end: tls.MemoryEnd = .{ .conn = undefined, .gpa = gpa };
-            try end.init(cfg, "localhost");
-            defer end.deinit();
-            drive(&end, input);
+            const cfg = try newConfig(false);
+            defer cfg.release();
+            try drive(cfg, "localhost", sliceInput(smith, &buf));
         }
     }.one, .{ .corpus = &.{ s[1], s[1][0..@min(s[1].len, 128)] } });
 }
@@ -178,14 +124,9 @@ test "fuzz: a server parses any hello of a client" {
     try std.testing.fuzz({}, struct {
         fn one(_: void, smith: *Smith) anyerror!void {
             var buf: [8192]u8 = undefined;
-            const input = sliceInput(smith, &buf);
-            const cfg = try tls.memoryConfig(true);
-            defer tls.freeConfig(cfg);
-            try tls.memoryOwn(cfg, try testIdentity());
-            var end: tls.MemoryEnd = .{ .conn = undefined, .gpa = gpa };
-            try end.init(cfg, null);
-            defer end.deinit();
-            drive(&end, input);
+            const cfg = try serverConfig();
+            defer cfg.release();
+            try drive(cfg, null, sliceInput(smith, &buf));
         }
     }.one, .{ .corpus = &.{ s[0], s[0][0..@min(s[0].len, 64)] } });
 }
@@ -193,41 +134,57 @@ test "fuzz: a server parses any hello of a client" {
 test "fuzz: a connection parses any record after its handshake" {
     try std.testing.fuzz({}, struct {
         fn one(_: void, smith: *Smith) anyerror!void {
-            var p: Pair = .{ .client_cfg = undefined, .server_cfg = undefined };
-            try p.init(try testIdentity());
+            const ccfg = try newConfig(false);
+            defer ccfg.release();
+            const scfg = try serverConfig();
+            defer scfg.release();
+            var p: tls.Pair = undefined;
+            try p.init(gpa, ccfg, scfg, "localhost");
             defer p.deinit();
             try p.handshake();
             // The server writes real records, and the fuzzer changes their
             // bytes before the client reads them.
-            _ = p.server.write("first record of data");
-            _ = p.server.write("second");
-            var records: std.ArrayList(u8) = .empty;
-            defer records.deinit(gpa);
-            try records.appendSlice(gpa, p.server.out.items);
+            const before = p.s2c.data.items.len;
+            _ = try p.server.write("first record of data");
+            _ = try p.server.write("second");
+            const records = p.s2c.data.items[before..];
             const edits = smith.valueRangeAtMost(u8, 0, 8);
             for (0..edits) |_| {
-                if (records.items.len == 0) break;
-                records.items[smith.index(records.items.len)] = smith.value(u8);
+                if (records.len == 0) break;
+                records[smith.index(records.len)] = smith.value(u8);
             }
-            const keep = if (smith.value(bool)) smith.index(records.items.len + 1) else records.items.len;
-            p.client.in = records.items[0..keep];
-            p.client.in_pos = 0;
-            p.client.eof_at_end = true;
+            if (smith.value(bool)) p.s2c.data.shrinkRetainingCapacity(before + smith.index(records.len + 1));
+            p.s2c.closed = true;
             var buf: [256]u8 = undefined;
             var rounds: usize = 0;
             while (rounds < 16) : (rounds += 1) {
-                if (p.client.read(&buf) <= 0) break;
+                _ = p.client.read(&buf) catch break;
             }
         }
     }.one, .{});
 }
 
+/// Parses `bytes` as PEM certificates, a DER certificate, and a private
+/// key. Each parse may fail.
+fn parseAll(bytes: []const u8) !void {
+    var store = x509.Store.init(gpa);
+    defer store.deinit();
+    _ = tls.config.addPemToStore(&store, bytes) catch {};
+    _ = x509.parse(bytes) catch {};
+    if (tls.pem.privateKeyDer(gpa, bytes, null)) |der| gpa.free(der) else |_| {}
+    if (tls.pem.privateKeyDer(gpa, bytes, "lus-test")) |der| gpa.free(der) else |_| {}
+    const cfg = try newConfig(true);
+    defer cfg.release();
+    const half = bytes.len / 2;
+    cfg.addIdentity(bytes[0..half], bytes[half..], null) catch {};
+}
+
 test "fuzz: certificates and keys parse or fail" {
-    const id = try testIdentity();
+    const id = try Identity.get();
     try std.testing.fuzz({}, struct {
         fn one(_: void, smith: *Smith) anyerror!void {
             var buf: [8192]u8 = undefined;
-            tls.parseAll(sliceInput(smith, &buf));
+            try parseAll(sliceInput(smith, &buf));
         }
-    }.one, .{ .corpus = &.{ id.certPem(), id.keyPem() } });
+    }.one, .{ .corpus = &.{ id.cert.items, id.key.items } });
 }
