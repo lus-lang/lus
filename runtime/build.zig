@@ -1,11 +1,12 @@
 const std = @import("std");
 
 /// The memory that one compile of the runtime declares as its upper bound.
-/// An optimized compile peaks between 4.5 GB and 5.4 GB, so the build runner
-/// starts only as many of them at once as the memory of the machine holds,
-/// which is two on a machine with 16 GB.
+/// An optimized compile peaks between 4.5 GB and 5.4 GB on x86-64, so the
+/// build runner starts only as many of them at once as the memory of the
+/// machine holds, which is two on a machine with 16 GB. A compiler that
+/// runs on arm64 peaks near 7.4 GB.
 fn runtimeRss() u64 {
-    const bound: u64 = 6 << 30;
+    const bound: u64 = if (@import("builtin").cpu.arch == .aarch64) 8 << 30 else 6 << 30;
     return @min(bound, std.process.totalSystemMemory() catch bound);
 }
 
