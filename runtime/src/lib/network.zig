@@ -115,7 +115,20 @@ pub const Socket = struct {
     /// Set once the descriptor went to another process, in a message or
     /// to a child, which shares the connection from then on.
     passed: bool = false,
+    /// Set while a closed connection of `network.serve` still reads what
+    /// its peer sends before its handle closes (`lingerer`). The handle
+    /// closes when the peer ends its side, at `linger_deadline`, or once
+    /// `linger_left` more bytes arrived.
+    lingering: bool = false,
+    linger_deadline: u64 = 0,
+    linger_left: usize = 0,
 };
+
+/// How long and how much a closed connection of `network.serve` reads
+/// from a peer that still sends, so that its last response and its alerts
+/// reach the peer before the handle closes.
+const linger_ms = 2000;
+const linger_bytes = 1 << 20;
 
 /// The bytes a socket received and has not returned yet. `items` is the
 /// unread part, a slice of `mem`, so reading code indexes it from zero.
@@ -1854,8 +1867,6 @@ fn receiveValues(l: *Thread, s: *Socket, pattern: Value, limit: Value) Error!u32
     }
 }
 
-/// Closes a connection gracefully: sends FIN, then discards pending input
-/// so the close does not reset the connection.
 /// Closes the socket of a connection at the end of the drain time of its
 /// server.
 pub fn drainSocket(l: *Thread, s: *Socket) void {
@@ -1869,6 +1880,12 @@ pub fn closeSocketOf(l: *Thread, s: *Socket) void {
     closeSocket(l, s);
 }
 
+/// Closes a connection gracefully. It sends FIN and then reads what the
+/// peer already sent, since a close with unread bytes in the receive
+/// buffer sends a reset, which can reach the peer before the last bytes
+/// the socket sent and discard them. A connection of `network.serve`
+/// whose peer still sends keeps reading in a coroutine of its own
+/// (`lingerer`).
 fn closeSocket(l: *Thread, s: *Socket) void {
     if (s.closed) return;
     const io = l.g.io;
@@ -1880,34 +1897,123 @@ fn closeSocket(l: *Thread, s: *Socket) void {
     // every process that shares it.
     if (s.unix != null or s.passed) return releaseSocket(l, s);
     s.stream.shutdown(io, .send) catch {};
-    if (!is_windows) {
+    var ended = s.eof;
+    if (!is_windows and !ended) {
         var tmp: [1024]u8 = undefined;
         var budget: usize = 1024;
         while (budget > 0) : (budget -= 1) {
             if (s.nonblocking) {
                 switch (tryRecv(l, s, &tmp)) {
-                    .n => |n| if (n == 0) break,
-                    .again, .fail => break,
+                    .n => |n| if (n == 0) {
+                        ended = true;
+                        break;
+                    },
+                    .again => break,
+                    .fail => {
+                        ended = true;
+                        break;
+                    },
                 }
                 continue;
             }
             if (waitHandle(s.stream.socket.handle, false, 0) != .ready) break;
-            const n = readSome(io, s.stream, &tmp) catch break;
-            if (n == 0) break;
+            const n = readSome(io, s.stream, &tmp) catch {
+                ended = true;
+                break;
+            };
+            if (n == 0) {
+                ended = true;
+                break;
+            }
         }
     }
+    if (!ended and s.owner != null and startLinger(l, s)) return;
     releaseSocket(l, s);
+}
+
+/// Hands the handle of the closed connection `s` to a detached coroutine
+/// that reads from it until the peer ends its side, `linger_ms` pass, or
+/// `linger_bytes` arrived, and then closes it. The rest of the socket is
+/// released at once, so the connection leaves the count of its server.
+/// Returns false when the coroutine could not be made, and the caller
+/// then closes the handle itself.
+fn startLinger(l: *Thread, s: *Socket) bool {
+    const g = l.g;
+    const n = state.newNative(g, lingerer, "linger", 0) catch return false;
+    const co = state.newThread(g) catch return false;
+    co.status = .suspended;
+    co.ensure(2) catch return false;
+    co.stack[0] = Value.obj(.native, n);
+    // The coroutine holds the socket, which keeps its finalizer from
+    // closing the handle while it reads.
+    co.stack[1] = Value.obj(.userdata, userdataOf(s));
+    co.top = 2;
+    const t = sched.ensureTask(co) catch return false;
+    s.linger_deadline = sched.now(g) + linger_ms * std.time.ns_per_ms;
+    s.linger_left = linger_bytes;
+    releaseParts(l, s, true);
+    s.lingering = true;
+    sched.attach(g, t, .fresh, 1);
+    return true;
+}
+
+/// The userdata that holds the socket `s`, which `newObject` made with
+/// two user values.
+fn userdataOf(s: *Socket) *Userdata {
+    const p: [*]u8 = @ptrCast(s);
+    return @ptrCast(@alignCast(p - @sizeOf(Userdata) - 2 * @sizeOf(Value)));
+}
+
+/// The native of the coroutine that `startLinger` detaches. A wait ends
+/// the call, and the native runs again from the start when the handle
+/// is readable or the time is up, so its progress lives in the socket.
+fn lingerer(l: *Thread) Error!u32 {
+    const s = toObject(l, Socket, socket_name, l.arg(1)) orelse return 0;
+    if (!s.lingering) return 0;
+    var tmp: [4096]u8 = undefined;
+    while (s.linger_left > 0) {
+        const at = sched.now(l.g);
+        if (at >= s.linger_deadline) break;
+        switch (rawRecv(l, s, &tmp)) {
+            .n => |n| {
+                if (n == 0) break;
+                s.linger_left -|= n;
+            },
+            .fail => break,
+            .again => {
+                const left: i32 = @intCast(@min((s.linger_deadline - at + std.time.ns_per_ms - 1) / std.time.ns_per_ms, std.math.maxInt(i32)));
+                if (!try sched.waitIo(l, s.stream.socket.handle, .read, left)) break;
+                sched.opDone(l);
+            },
+        }
+    }
+    endLinger(l, s);
+    return 0;
+}
+
+/// Closes the handle that a lingering socket still holds.
+fn endLinger(l: *Thread, s: *Socket) void {
+    if (!s.lingering) return;
+    s.lingering = false;
+    sched.forget(l.g, s.stream.socket.handle);
+    s.stream.close(l.g.io);
 }
 
 /// Closes the handle of a socket and frees what the socket holds.
 /// Coroutines that wait for the socket run again and find it closed.
 pub fn releaseSocket(l: *Thread, s: *Socket) void {
+    releaseParts(l, s, false);
+}
+
+/// Releases the socket `s` as `releaseSocket` does, and leaves its handle
+/// open when `keep_handle` is set.
+fn releaseParts(l: *Thread, s: *Socket, keep_handle: bool) void {
     tls.drop(l, s);
     sched.forget(l.g, s.stream.socket.handle);
     if (s.unix != null) {
         unix.closeHandle(s.stream.socket.handle);
         unix.freeExtra(l.g, s);
-    } else s.stream.close(l.g.io);
+    } else if (!keep_handle) s.stream.close(l.g.io);
     if (s.owner) |server| {
         unlinkConnection(server, s);
         s.owner = null;
@@ -1938,7 +2044,11 @@ pub fn socketClose(l: *Thread) Error!u32 {
 }
 
 pub fn socketGc(l: *Thread) Error!u32 {
-    if (toObject(l, Socket, socket_name, l.arg(1))) |s| closeSocket(l, s);
+    if (toObject(l, Socket, socket_name, l.arg(1))) |s| {
+        // A lingering socket whose coroutine was closed with the state
+        // still holds its handle.
+        if (s.lingering) endLinger(l, s) else closeSocket(l, s);
+    }
     return 0;
 }
 

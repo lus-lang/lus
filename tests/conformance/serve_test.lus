@@ -391,6 +391,33 @@ local function chunk_extensions_over_the_limit_are_refused_test()
     end)
 end
 
+local function a_refusal_reaches_a_client_that_still_sends_test()
+    serving(function(req)
+        return 200, req.body
+    end, function(port)
+        local sock <close> = connect(port)
+        -- The server refuses the request at the chunk 66 and closes. The
+        -- client goes on sending the body, as an upload does before it
+        -- reads the refusal. The server reads those bytes before its
+        -- handle closes, so every send succeeds and the response arrives.
+        local head = "POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n"
+        local chunk = `1;$(string.rep("e", 1000))\r\na\r\n`
+        local first = `$head$(string.rep(chunk, 66))`
+        assert(sock:send(first) == #first)
+        resume(coroutine.sleep(0.1))
+        local more = string.rep(chunk, 16)
+
+        for _ = 1, 4 do
+            assert(sock:send(more) == #more)
+            resume(coroutine.sleep(0.02))
+        end
+
+        local r = read_response(sock)
+        assert(r.status == 413 and r.headers.connection == "close", `status $(r.status)`)
+        assert(at_end(sock))
+    end)
+end
+
 local function a_request_that_arrives_in_pieces_test()
     local seen
 
