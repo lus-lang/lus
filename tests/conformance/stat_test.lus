@@ -126,8 +126,18 @@ local function the_special_bits_round_trip_test()
     fs.createdirectory(shared)
     fs.chmod(shared, octal("1777"))
     expect_mode(shared, octal("777"), octal("1000"))
-    fs.chmod(shared, octal("2755"))
-    expect_mode(shared, octal("755"), octal("2000"))
+    -- A new directory on FreeBSD takes the group of its parent, and only a
+    -- member of that group may set the setgid bit, so the system may
+    -- refuse it there.
+    local ok, err = catch fs.chmod(shared, octal("2755"))
+
+    if ok then
+        expect_mode(shared, octal("755"), octal("2000"))
+    else
+        local refused = string.find(tostring(err), "Permission denied", 1, true)
+        assert(os.platform() == "freebsd" and refused, tostring(err))
+    end
+
     fs.chmod(shared, octal("755"))
     fs.remove(dir, true)
 end
