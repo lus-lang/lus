@@ -207,10 +207,10 @@
     },
     {
       "name": "lib-syscalls",
-      "about": "Libraries that call the operating system directly, which Windows on arm64 runs as well.",
+      "about": "Libraries that call the operating system directly, which Windows on arm64 and FreeBSD run as well.",
       "paths": ["runtime/src/lib/os.zig", "runtime/src/lib/io.zig", "runtime/src/lib/fs.zig", "runtime/src/lib/process.zig", "runtime/src/lib/shell.zig", "runtime/src/lib/watch.zig", "runtime/src/lib/network.zig", "runtime/src/lib/unix.zig", "runtime/src/lib/tls.zig"],
       "labels": ["lib"],
-      "extra": ["windows-arm64"]
+      "extra": ["windows-arm64", "freebsd"]
     },
     {
       "name": "lib-files",

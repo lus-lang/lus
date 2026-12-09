@@ -149,6 +149,10 @@ test("the codecs and TLS run against the reference libraries on every system", (
   assert.ok(planFor("runtime/src/tls/client.zig").full.includes("bogo"));
 });
 
+test("code of each operating system runs on FreeBSD", () => {
+  for (const file of ["runtime/src/lib/unix.zig", "runtime/src/lib/fs.zig"]) assert.ok(planFor(file).full.includes("freebsd"), file);
+});
+
 test("CODEOWNERS lists the paths that the map denies", async () => {
   const {codeowners, restrictedPatterns} = await import("./areas.mjs");
   const text = fs.readFileSync(path.join(ROOT, ".github/CODEOWNERS"), "utf8");
