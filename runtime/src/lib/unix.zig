@@ -982,6 +982,16 @@ fn socketGetpeercred(l: *Thread) Error!u32 {
 }
 
 const ucred = extern struct { pid: i32, uid: u32, gid: u32 };
+
+/// The `struct xucred` that LOCAL_PEERCRED fills on FreeBSD. The first
+/// group is the effective group, and `cr_pid` holds the process.
+const xucred = extern struct {
+    version: c_uint,
+    uid: u32,
+    ngroups: c_short,
+    groups: [16]u32,
+    pid: extern union { unused: ?*anyopaque, pid: i32 },
+};
 extern "c" fn getpeereid(fd: c_int, uid: *u32, gid: *u32) c_int;
 
 /// Pushes the process, user, and group of the peer of `h`.
@@ -1000,13 +1010,24 @@ fn pushPeercred(l: *Thread, h: Handle) Error!u32 {
         pid = cred.pid;
         uid = cred.uid;
         gid = cred.gid;
+    } else if (comptime builtin.os.tag == .freebsd) {
+        var cred: xucred = undefined;
+        var len: posix.socklen_t = @sizeOf(xucred);
+        // LOCAL_PEERCRED of the level SOL_LOCAL.
+        switch (posix.errno(posix.system.getsockopt(h, 0, 1, std.mem.asBytes(&cred), &len))) {
+            .SUCCESS => {},
+            else => |e| return fail(l, "getpeercred", .{}, errnoError(e)),
+        }
+        pid = cred.pid.pid;
+        uid = cred.uid;
+        gid = cred.groups[0];
     } else {
         var u: u32 = 0;
         var g: u32 = 0;
         if (getpeereid(h, &u, &g) != 0) return fail(l, "getpeercred", .{}, errnoError(posix.errno(-1)));
         uid = u;
         gid = g;
-        // LOCAL_PEERPID of the level SOL_LOCAL.
+        // LOCAL_PEERPID of the level SOL_LOCAL on macOS.
         var p: c_int = 0;
         var len: posix.socklen_t = @sizeOf(c_int);
         if (posix.errno(posix.system.getsockopt(h, 0, 2, std.mem.asBytes(&p), &len)) == .SUCCESS) pid = p;
